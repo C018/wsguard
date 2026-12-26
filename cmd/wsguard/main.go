@@ -280,7 +280,7 @@ func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun
 	if err := ready(); err != nil {
 		return err
 	}
-	log.Print("tunnel is up; press Ctrl-C to stop")
+	log.Print("tunnel is up")
 	// Connect even if there is nothing to send yet, so that the server can reach us.
 	for _, p := range cfg.Peers {
 		if p.Endpoint != "" {
