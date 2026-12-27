@@ -88,9 +88,7 @@ func (b *Bind) compareEntrances(g *generation, e *endpoint) {
 		if len(sessions) == 1 || sessions[0] == nil {
 			continue
 		}
-		e.probing.Lock()
 		delays := e.compare(sessions)
-		e.probing.Unlock()
 		if delays == nil {
 			continue
 		}

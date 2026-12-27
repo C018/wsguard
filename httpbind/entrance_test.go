@@ -16,14 +16,25 @@ import (
 // setupEntrances makes a tunnel whose client can reach the server by a.test, b.test
 // and so on, each along a path of its own. The schemes are those of the URLs.
 func setupEntrances(t *testing.T, o httpbind.Options, schemes []string, paths ...*path) (*env, *router) {
-	r := &router{paths: paths}
+	var routers []*router
+	for _, p := range paths {
+		routers = append(routers, &router{paths: []*path{p}})
+	}
+	return setupRouters(t, o, schemes, routers...)
+}
+
+// setupRouters is the same with several paths to each entrance. It returns a router
+// with all of them.
+func setupRouters(t *testing.T, o httpbind.Options, schemes []string, routers ...*router) (*env, *router) {
+	all := &router{}
 	var urls []string
-	for i := range paths {
+	for i, r := range routers {
+		all.paths = append(all.paths, r.paths...)
 		urls = append(urls, fmt.Sprintf("%s://%c.test:PORT/", schemes[i%len(schemes)], 'a'+i))
 	}
 	o.DialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, _ := net.SplitHostPort(addr)
-		return paths[host[0]-'a'].dial(ctx, network, "127.0.0.1:"+port)
+		return routers[host[0]-'a'].dial(ctx, network, "127.0.0.1:"+port)
 	}
 	o.Resolve = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
@@ -36,7 +47,7 @@ func setupEntrances(t *testing.T, o httpbind.Options, schemes []string, paths ..
 	}
 	e := setupEndpoint(t, strings.Join(urls, ", "), o)
 	ready <- e
-	return e, r
+	return e, all
 }
 
 // greet does what the program does for Options.Connected.
@@ -130,6 +141,63 @@ func TestEntrances(t *testing.T) {
 				t.Error("moving was not seamless")
 			}
 			e.uses(t, r, b)
+			if after := handshake(t, e.Pair); after != before {
+				t.Errorf("handshake repeated: %s -> %s", before, after)
+			}
+			e.log.print()
+		})
+	}
+}
+
+// Every entrance finds its own fastest path for all of its connections, also while it
+// is on standby. The entrances are compared by these paths in the end.
+func TestEntrancesFindPaths(t *testing.T) {
+	for _, tc := range []struct {
+		scheme string
+		lanes  int
+	}{{"wss", 1}, {"wss", 3}, {"h2", 3}} {
+		t.Run(fmt.Sprint(tc.scheme, tc.lanes), func(t *testing.T) {
+			t.Parallel()
+			// The first connections take the slow paths, by which b is the last choice.
+			var fast []*path
+			var routers []*router
+			for _, delay := range [][2]int64{{100, 70}, {120, 5}, {80, 30}} {
+				r := &router{}
+				for range tc.lanes + 1 {
+					r.paths = append(r.paths, newPath(delay[0], 0))
+				}
+				fast = append(fast, newPath(delay[1], 0))
+				r.paths = append(r.paths, fast[len(fast)-1])
+				routers = append(routers, r)
+			}
+			e, all := setupRouters(t, httpbind.Options{Connections: tc.lanes, TryPaths: 1}, []string{tc.scheme}, routers...)
+			start := time.Now()
+			stop := e.ping(t)
+			before := handshake(t, e.Pair)
+			e.inUse(t, "b", 30*time.Second)
+			t.Logf("fastest entrance in use after %v", time.Since(start))
+			for _, host := range "abc" {
+				for i := range tc.lanes {
+					name := fmt.Sprintf("//%c.test:%d/", host, e.srv.port)
+					if i > 0 {
+						name += fmt.Sprintf(" (%d)", i+1)
+					}
+					e.log.wait(name+": moving to a faster path", 30*time.Second)
+				}
+			}
+			time.Sleep(200 * time.Millisecond)
+			longest := stop()
+			t.Logf("longest answer while moving: %v", longest)
+			if longest > 180*time.Millisecond { // a lost packet takes at least 200 ms
+				t.Error("moving was not seamless")
+			}
+			e.uses(t, all, fast[1])
+
+			for _, p := range routers[1].paths {
+				p.cut.Store(true)
+			}
+			e.inUse(t, "c", 5*time.Second)
+			e.uses(t, all, fast[2])
 			if after := handshake(t, e.Pair); after != before {
 				t.Errorf("handshake repeated: %s -> %s", before, after)
 			}

@@ -550,7 +550,6 @@ type endpoint struct {
 	gen    *generation // client side: generation whose lanes run
 
 	traffic atomic.Int64  // bytes in both directions
-	probing sync.Mutex    // client side: only one lane at a time looks for paths
 	joined  chan struct{} // client side: an entrance has a new connection
 }
 
@@ -563,6 +562,8 @@ type entrance struct {
 	label string // client side: for log messages
 	url   *url.URL
 	mode  mode
+
+	probing sync.Mutex // client side: only one lane at a time looks for paths
 
 	// These are guarded by endpoint.mu.
 	lanes   []*lane       // those in use; never changed in place
