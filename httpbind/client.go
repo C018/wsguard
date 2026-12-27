@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 )
 
@@ -23,6 +24,7 @@ func (m mode) String() string { return [...]string{"auto", "h3", "h2", "http/1.1
 // session is a link in use by a client's lane.
 type session struct {
 	link
+	addr   netip.Addr // of the server, if findPath made this
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -45,8 +47,11 @@ func (e *lane) runClient(b *Bind, g *generation) {
 	failed := false
 	backoff := time.Duration(0)
 	for g.ctx.Err() == nil {
-		l, pending, err := b.connect(g.ctx, e, h3Down)
-		if err == nil {
+		// Return to where it was fastest, but do not insist if that fails.
+		l, pending, err := b.connect(withTarget(g.ctx, &target{e.best}), e, h3Down)
+		if err != nil {
+			e.best = netip.Addr{}
+		} else {
 			b.opts.Logf("%s: connected via %s", e.label, l.mode())
 			failed = false
 			start := time.Now()
@@ -110,6 +115,7 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 			}
 			time.AfterFunc(retireDelay, cur.cancel)
 			cur, better, h3Down = s, b.findPath(g, e, s), false
+			e.best = s.addr
 			err = e.takeOver(cur)
 			if e.first {
 				b.setSession(g, e.entrance, cur)

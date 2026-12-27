@@ -114,8 +114,8 @@ type Options struct {
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
 	// moment in each ProbeInterval, to find a faster path for an h2:// or wss://
 	// endpoint. That is the total: all connections in use, of all entrances, take
-	// turns. The default is 0, which keeps the paths of the first connections. See
-	// findPath.
+	// turns. They are spread over all addresses that the server's name has. The
+	// default is 0, which keeps the paths of the first connections. See findPath.
 	TryPaths int
 	// Redundant makes a client with several entrances send what needs little
 	// bandwidth over all of them, and the server answer likewise. See group.
@@ -222,7 +222,7 @@ func New(opts Options) *Bind {
 	if opts.DialTCP == nil {
 		opts.DialTCP = new(net.Dialer).DialContext
 	}
-	dial := opts.DialTCP
+	dial := dialTarget(opts.DialTCP)
 	opts.DialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dial(ctx, network, addr)
 		if err == nil {
@@ -603,6 +603,7 @@ type entrance struct {
 	mode  mode
 
 	redundantID string // client side: only with Options.Redundant
+	nextAddr    int    // client side: for comparePaths, one at a time
 
 	// These are guarded by endpoint.mu.
 	lanes   []*lane       // those in use; never changed in place
@@ -621,9 +622,10 @@ type entrance struct {
 // its way there would be lost.
 type lane struct {
 	*entrance
-	label string // client side: for log messages
-	first bool   // client side
-	id    string // "client.lane", or empty if there is only one
+	label string     // client side: for log messages
+	first bool       // client side
+	best  netip.Addr // client side: of the server, on the fastest path, if known
+	id    string     // "client.lane", or empty if there is only one
 	sendQueues
 	cancel context.CancelFunc // server side: closes the connection
 }

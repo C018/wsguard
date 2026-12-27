@@ -215,6 +215,7 @@ How many WebSocket connections to use at once for each entrance, 8 at most. Each
 There are often several paths between two points of a provider's network (ECMP). Each new connection gets one of them depending on its source port, among other things, and they can differ a lot in quality. With this option, the client opens 9 to 32 more connections every 2 minutes, compares them with the current one for about 4 seconds, moves to the fastest, and closes the others.
 
 - The number is the total for each round. Several entrances or connections take turns, and do not multiply it.
+- If the server's name has several IP addresses, as is common with CDNs, the connections are spread over all of them, IPv4 and IPv6. So this also avoids an address that is reached by a detour. After a disconnect, the client first returns to the address it had chosen.
 - A higher number is more likely to find a good path. If one of 8 paths is good, 9 tries find it with a probability of about 70 %, and 32 tries with about 99 %.
 - It measures the whole round trip to the server, through the CDN or proxy. The conditions for moving are the same as with several entrances, and moving interrupts nothing.
 - `keeping the path: 45ms, others [46ms 45ms 90ms …]` in the log is the result of the first comparison. If the paths are always about the same, you do not need this option.

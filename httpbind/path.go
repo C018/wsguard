@@ -2,6 +2,9 @@ package httpbind
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -23,6 +26,10 @@ const (
 	// connection in use, so that any other would seem faster.
 	quietBytes = 64 << 10
 
+	// A connection to one certain address of the server takes at most this long.
+	// After that, it goes to any of them.
+	targetTimeout = time.Second
+
 	// Another path or entrance must be faster by a tenth, and by this much, to be
 	// worth moving.
 	minGain = 2 * time.Millisecond
@@ -35,7 +42,8 @@ const (
 // path, but the next one has another source port and may take another path. That can
 // be much better if one of them is full or takes a detour. So findPath opens many
 // connections, compares how fast they and cur answer, and closes all but the best.
-// It repeats this since paths change.
+// It repeats this since paths change. If the server's name has several addresses,
+// the connections are spread over them, as their paths can differ too.
 //
 // The lanes of all entrances take turns, one in each ProbeInterval, so that more of
 // them do not open more connections. Those who wait to send to a channel are served
@@ -56,7 +64,7 @@ func (b *Bind) findPath(g *generation, e *lane, cur *session) <-chan *session {
 			time.AfterFunc(b.opts.ProbeInterval, func() { <-e.search })
 			switch {
 			case best != cur:
-				b.opts.Logf("%s: moving to a faster path: %v instead of %v", e.label, slices.Min(delays), delays[0])
+				b.opts.Logf("%s: moving to a faster path: %v instead of %v, via %s", e.label, slices.Min(delays), delays[0], best.addr)
 				select {
 				case out <- best:
 				case <-cur.ctx.Done():
@@ -78,11 +86,19 @@ func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session
 	found := make(chan *session, b.opts.TryPaths)
 	ctx, cancel := context.WithTimeout(cur.ctx, dialTimeout)
 	defer cancel()
+	addrs := b.addresses(ctx, e.url.Hostname())
 	var wg sync.WaitGroup
 	for range b.opts.TryPaths {
+		t := &target{}
+		if len(addrs) > 1 {
+			t.addr = addrs[e.nextAddr%len(addrs)]
+			e.nextAddr++ // goes on in the next round, so that each has its turn
+		}
 		wg.Go(func() {
-			if l, err := b.dial(ctx, e, e.mode); err == nil {
-				found <- e.start(g, l)
+			if l, err := b.dial(withTarget(ctx, t), e, e.mode); err == nil {
+				s := e.start(g, l)
+				s.addr = t.addr
+				found <- s
 			}
 		})
 	}
@@ -106,6 +122,53 @@ func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session
 		best = all[fastest(delays)]
 	}
 	return best, delays
+}
+
+// addresses returns all addresses of a host, always in the same order.
+func (b *Bind) addresses(ctx context.Context, host string) []netip.Addr {
+	found, _ := b.opts.Resolve(ctx, host)
+	addrs := make([]netip.Addr, len(found))
+	for i, a := range found {
+		addrs[i] = a.Unmap()
+	}
+	slices.SortFunc(addrs, netip.Addr.Compare)
+	return slices.Compact(addrs)
+}
+
+// target is the address of the server that a TCP connection should use, or none if
+// it does not matter. Once connected, it is the one that is in use, which is another
+// if that did not answer.
+type target struct{ addr netip.Addr }
+
+type targetKey struct{}
+
+func withTarget(ctx context.Context, t *target) context.Context {
+	return context.WithValue(ctx, targetKey{}, t)
+}
+
+// dialTarget makes dial respect the target in its context.
+func dialTarget(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		t, _ := ctx.Value(targetKey{}).(*target)
+		if t == nil {
+			return dial(ctx, network, addr)
+		}
+		var c net.Conn
+		err := errors.ErrUnsupported
+		if _, port, e := net.SplitHostPort(addr); e == nil && t.addr.IsValid() {
+			short, cancel := context.WithTimeout(ctx, targetTimeout)
+			c, err = dial(short, network, net.JoinHostPort(t.addr.String(), port))
+			cancel()
+		}
+		if err != nil {
+			c, err = dial(ctx, network, addr)
+		}
+		if err == nil {
+			remote, _ := netip.ParseAddrPort(c.RemoteAddr().String())
+			t.addr = remote.Addr().Unmap()
+		}
+		return c, err
+	}
 }
 
 // compare returns how fast the sessions answer, or nil if it cannot tell. The first
