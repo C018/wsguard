@@ -84,7 +84,9 @@ func (k *fakeKernel) Stats(string) (*stats, error) {
 		return nil, err
 	}
 	n := uint64(time.Since(k.since).Milliseconds())
-	return &stats{map[string]*peerStats{c.Peers[0].PublicKey: {k.since, n * 5000, n * 300}}}, nil
+	p := c.Peers[0]
+	inUse := p.Endpoint[strings.LastIndex(p.Endpoint, " ")+1:]
+	return &stats{map[string]*peerStats{p.PublicKey: {inUse, k.since, n * 5000, n * 300}}}, nil
 }
 
 const testConfig = `[Interface]
@@ -152,8 +154,9 @@ func click(b *walk.PushButton) {
 func TestTunnels(t *testing.T) {
 	w := newTestWindow(t)
 	from := t.TempDir()
+	two := strings.ReplaceAll(testConfig, "/tunnel", "/tunnel, h3://direct.example.com/tunnel")
 	files := []string{from + "/home.conf", from + "/office.conf", from + "/broken.conf", from + "/a b.conf"}
-	for i, text := range []string{testConfig, "\ufeff" + strings.ReplaceAll(testConfig, "\n", "\r\n"), "[Interface]\nAdress = 1\n", testConfig} {
+	for i, text := range []string{testConfig, "\ufeff" + strings.ReplaceAll(two, "\n", "\r\n"), "[Interface]\nAdress = 1\n", testConfig} {
 		if err := os.WriteFile(files[i], []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -168,13 +171,19 @@ func TestTunnels(t *testing.T) {
 	click(d.toggle)
 	w.until("activate", func() bool {
 		return d.state.Text() == "已激活" && d.toggle.Text() == "停用(&A)" &&
-			strings.HasPrefix(d.peers[0].transfer.Text(), "已接收") && d.peers[0].handshake.Text() != "–"
+			strings.HasPrefix(d.peers[0].transfer.Text(), "已接收") && d.peers[0].handshake.Text() != "–" &&
+			d.peers[0].endpoint.Text() == "h3://direct.example.com/tunnel"
 	})
 	if w.store.name(w.kernel.file) != "office" {
 		t.Fatalf("active: %s", w.kernel.file)
 	}
 	onUI(func() { w.list.SetCurrentIndex(0) })
 	w.until("the other one", func() bool { return d.state.Text() == "未激活" && d.toggle.Text() == "激活(&A)" })
+	onUI(func() {
+		if d.peers[0].endpoint != nil {
+			t.Error("shows which entrance is in use although there is only one")
+		}
+	})
 
 	w.kernel.fail = errors.New("no driver")
 	click(d.toggle)

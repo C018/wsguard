@@ -373,12 +373,16 @@ func (e *editor) eachClient(f func(confFile) confFile) (n int) {
 
 func (e *editor) eachEndpoint(f func(*url.URL)) int {
 	change := func(c confFile, header int, key string) confFile {
-		u, err := url.Parse(c.get(header, key))
-		if err != nil || u.Host == "" {
-			return c
+		urls := strings.Split(c.get(header, key), ",")
+		for i, s := range urls {
+			u, err := url.Parse(strings.TrimSpace(s))
+			if err != nil || u.Host == "" {
+				return c
+			}
+			f(u)
+			urls[i] = u.String()
 		}
-		f(u)
-		return c.set(header, key, u.String())
+		return c.set(header, key, strings.Join(urls, ", "))
 	}
 	e.c = change(e.c, e.c.iface(), clientEndpoint)
 	return e.eachClient(func(c confFile) confFile { return change(c, c.peers()[0], "Endpoint") })
@@ -477,7 +481,7 @@ func (e *editor) changeIPv6() {
 	e.stage()
 }
 
-// endpoint returns the URL for clients, and asks for it if no file has it.
+// endpoint returns the URL for clients, or several, and asks for it if no file has it.
 func (e *editor) endpoint() string {
 	if s := e.c.get(e.c.iface(), clientEndpoint); checkEndpoint(s) == nil {
 		return s
@@ -487,7 +491,7 @@ func (e *editor) endpoint() string {
 			return s
 		}
 	}
-	s := e.ask("客户端使用的服务器地址（如 https://vpn.example.com"+e.cfg.Path+"）", "", checkEndpoint)
+	s := e.ask("客户端使用的服务器地址（如 https://vpn.example.com"+e.cfg.Path+"，多个入口用逗号分隔）", "", checkEndpoint)
 	if e.err == nil {
 		e.c = e.c.set(e.c.iface(), clientEndpoint, s)
 	}

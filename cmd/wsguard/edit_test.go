@@ -197,6 +197,24 @@ func TestEditClient(t *testing.T) {
 	}
 }
 
+// A change on the server applies to all entrances that a client has.
+func TestEditEntrances(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := answer(dir, "1", "1", "127.0.0.1", "4443", "1", "10.8.0.0/24", "1", "1"); err != nil {
+		t.Fatal(err, out)
+	}
+	file := filepath.Join(dir, "client1.conf")
+	c := newConfFile(read(t, dir, "client1.conf"))
+	c = c.set(c.peers()[0], "Endpoint", "https://127.0.0.1:4443/old, wss://cdn.example.com/old")
+	if err := os.WriteFile(file, []byte(c.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	must(t, filepath.Join(dir, "server.conf"), "2", "7", "/new", "5")
+	if s := read(t, dir, "client1.conf"); !strings.Contains(s, "\nEndpoint = https://127.0.0.1:4443/new, wss://cdn.example.com/new\n") {
+		t.Error(s)
+	}
+}
+
 func TestLogFile(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "log")
 	l, err := openLog(name, 100)

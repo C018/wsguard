@@ -251,3 +251,14 @@ func TestSelectRoutes(t *testing.T) {
 		t.Errorf("got %v and %v", direct, around)
 	}
 }
+
+func TestResolveEndpoints(t *testing.T) {
+	cfg := &config.Config{Peers: []config.Peer{{Endpoint: "wss://a.example/x, h3://b.example:8443/"}, {}, {Endpoint: "h2://c.example"}}}
+	hosts := map[string]string{"a.example": "192.0.2.1", "b.example": "2001:db8::1", "c.example": "192.0.2.3"}
+	got := resolveEndpoints(t.Context(), cfg, func(_ context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(hosts[host])}, nil
+	})
+	if s := fmt.Sprint(got); s != "[192.0.2.1 2001:db8::1 192.0.2.3]" {
+		t.Errorf("got %s", s)
+	}
+}

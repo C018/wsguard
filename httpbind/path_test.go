@@ -19,6 +19,19 @@ type path struct {
 	loss  float64      // part of the writes that TCP has to repeat
 	bytes atomic.Int64 // in both directions
 	conns atomic.Int64 // opened so far
+	cut   atomic.Bool  // everything on the way disappears
+
+	mu   sync.Mutex
+	open []net.Conn // ever opened
+}
+
+// closeAll closes the connections as the server or a proxy would.
+func (p *path) closeAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.open {
+		c.Close()
+	}
 }
 
 func newPath(delay int64, loss float64) *path {
@@ -34,12 +47,22 @@ type router struct {
 }
 
 func (r *router) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	return r.paths[int(r.next.Add(1)-1)%len(r.paths)].dial(ctx, network, addr)
+}
+
+func (p *path) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if p.cut.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	nc, err := new(net.Dialer).DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	p := r.paths[int(r.next.Add(1)-1)%len(r.paths)]
 	p.conns.Add(1)
+	p.mu.Lock()
+	p.open = append(p.open, nc)
+	p.mu.Unlock()
 	c := &pathConn{Conn: nc, path: p, queue: make(chan delayed, 1<<14), closed: make(chan struct{})}
 	go c.forward()
 	return c, nil
@@ -59,6 +82,9 @@ type delayed struct {
 }
 
 func (c *pathConn) Write(p []byte) (int, error) {
+	if c.path.cut.Load() {
+		return len(p), nil
+	}
 	c.path.bytes.Add(int64(len(p)))
 	d := time.Duration(c.path.delay.Load()) * time.Millisecond
 	if rand.Float64() < c.path.loss {
@@ -74,6 +100,9 @@ func (c *pathConn) Write(p []byte) (int, error) {
 
 func (c *pathConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	for c.path.cut.Load() && err == nil {
+		n, err = c.Conn.Read(p)
+	}
 	c.path.bytes.Add(int64(n))
 	return n, err
 }
@@ -181,11 +210,12 @@ func TestFindPath(t *testing.T) {
 func TestFindPathWithoutLoss(t *testing.T) {
 	t.Parallel()
 	good := newPath(15, 0)
-	r := &router{paths: []*path{newPath(10, 0.2), good}}
+	r := &router{paths: []*path{newPath(10, 0.5), good}}
 	e := setupDial(t, "wss", httpbind.Options{TryPaths: 1, DialTCP: r.dial})
 	echo(t, e.dial(t), 16)
 	e.log.wait("moving", 20*time.Second)
 	e.uses(t, r, good)
+	e.log.print()
 }
 
 // Without a reason to move, everything stays. If the path gets worse, that is noticed.

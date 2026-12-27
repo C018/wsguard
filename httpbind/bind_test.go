@@ -420,6 +420,9 @@ func TestUnauthorized(t *testing.T) {
 func TestParseEndpoint(t *testing.T) {
 	b := httpbind.New(httpbind.Options{})
 	for _, s := range []string{"https://h/x", "h3://h", "h2://[2001:db8::1]:8443/", "wss://example.com:8443/x?y=1"} {
+		if _, err := b.ParseEndpoint("https://first/, " + s); err != nil {
+			t.Error(err)
+		}
 		ep, err := b.ParseEndpoint(s)
 		if err != nil {
 			t.Fatal(err)
@@ -428,7 +431,7 @@ func TestParseEndpoint(t *testing.T) {
 			t.Errorf("round trip: got %q want %q", ep.DstToString(), s)
 		}
 	}
-	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443"} {
+	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443", "", "https://h, 1.2.3.4:51820", "https://h,"} {
 		if _, err := b.ParseEndpoint(s); err == nil {
 			t.Errorf("%q accepted", s)
 		}

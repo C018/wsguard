@@ -12,6 +12,9 @@
 // while on h2 it keeps probing h3 and moves over once that works. h3:// and h2://
 // endpoints force a mode. wss:// skips the HTTP/2 attempt.
 //
+// An endpoint can list several URLs of one server. The client is connected to all of
+// them, and uses the one that answers fastest, see entrance.
+//
 // Five properties shape the code:
 //
 //   - Send never blocks on the network. Each endpoint has bounded queues that
@@ -36,6 +39,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -101,11 +105,11 @@ type Options struct {
 	// trying h2.
 	FallbackDelay time.Duration
 	// ProbeInterval is how often h3 is retried while on h2, and how often a faster
-	// path is looked for.
+	// path is looked for, or the delays of several entrances are compared.
 	ProbeInterval time.Duration
 	// Connections is how many connections a client uses at once for an h2:// or
 	// wss:// endpoint, at most 8, if the server supports it. The default is 1, which
-	// is closest to plain WireGuard. See lane.
+	// is closest to plain WireGuard. Each entrance has that many. See lane.
 	Connections int
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
 	// moment for each one in use, to find a faster path for an h2:// or wss://
@@ -134,7 +138,7 @@ type Bind struct {
 
 	mu      sync.Mutex
 	gen     *generation          // nil while closed
-	clients map[string]*endpoint // server side: those with several connections, by ID
+	clients map[string]*entrance // server side: those with several connections, by ID
 }
 
 // generation is the state between one Open and the matching Close. WireGuard
@@ -179,6 +183,7 @@ type link interface {
 	// send sends datagrams in order. It may block. Any error means the link is dead.
 	send(ctx context.Context, batch []datagram) error
 	recv(ctx context.Context) (datagram, error)
+	ping(ctx context.Context) error // client side: waits for the server's answer
 	close()
 }
 
@@ -228,7 +233,7 @@ func New(opts Options) *Bind {
 	if opts.ListenUDP == nil {
 		opts.ListenUDP = func(netip.Addr) (net.PacketConn, error) { return net.ListenUDP("udp", nil) }
 	}
-	return &Bind{opts: opts, clients: map[string]*endpoint{}}
+	return &Bind{opts: opts, clients: map[string]*entrance{}}
 }
 
 // Open implements conn.Bind. There is no port to listen on, so port is echoed.
@@ -264,20 +269,26 @@ func (b *Bind) current() *generation {
 	return b.gen
 }
 
-// ParseEndpoint implements conn.Bind.
+// ParseEndpoint implements conn.Bind. s has one or more URLs, separated by commas.
 func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	u, err := url.Parse(s)
-	if err != nil {
-		return nil, err
+	e := &endpoint{name: s, joined: make(chan struct{}, 1)}
+	for _, s := range strings.Split(s, ",") {
+		s = strings.TrimSpace(s)
+		u, err := url.Parse(s)
+		if err != nil {
+			return nil, err
+		}
+		m, ok := schemes[u.Scheme]
+		if !ok || u.Hostname() == "" {
+			return nil, errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL")
+		}
+		if u.Path == "" {
+			u.Path = "/"
+		}
+		e.entrances = append(e.entrances, &entrance{endpoint: e, label: s, url: u, mode: m})
 	}
-	m, ok := schemes[u.Scheme]
-	if !ok || u.Hostname() == "" {
-		return nil, errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL")
-	}
-	if u.Path == "" {
-		u.Path = "/"
-	}
-	return &endpoint{name: s, url: u, mode: m}, nil
+	e.active = e.entrances[0]
+	return e, nil
 }
 
 // Send implements conn.Bind. It copies and queues, dropping when the queue is full.
@@ -290,7 +301,7 @@ func (b *Bind) Send(bufs [][]byte, cep conn.Endpoint) error {
 	if g == nil {
 		return net.ErrClosed
 	}
-	if ep.url != nil {
+	if ep.entrances != nil {
 		ep.ensureClient(b, g)
 	}
 	lanes := ep.current()
@@ -371,8 +382,10 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
+	ep := &endpoint{addr: addr}
+	ep.active = &entrance{endpoint: ep}
 	ln := &lane{
-		endpoint:   &endpoint{addr: addr, mode: l.mode()},
+		entrance:   ep.active,
 		id:         r.Header.Get(laneHeader),
 		sendQueues: b.newQueues(),
 		cancel:     cancel,
@@ -412,16 +425,16 @@ func (b *Bind) join(l *lane) (leave func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if e := b.clients[client]; e != nil {
-		l.endpoint = e
+		l.entrance = e
 	} else if client != "" {
-		b.clients[client] = l.endpoint
+		b.clients[client] = l.entrance
 	}
 	l.attach(l)
 	return func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		l.detach(l)
-		if len(l.current()) == 0 {
+		if len(l.current()) == 0 { // a client's only entrance is the active one
 			delete(b.clients, client)
 		}
 	}
@@ -525,23 +538,39 @@ func (g *generation) deliver(ctx context.Context, d datagram, ep *endpoint) bool
 	}
 }
 
-// endpoint is a peer's address: a URL to dial (client side) or a client that is
-// connected (server side, url == nil).
+// endpoint is a peer's address: a server to connect to (client side), or a client
+// that is connected (server side).
 type endpoint struct {
-	name string // as configured
-	url  *url.URL
-	addr netip.AddrPort
-	mode mode
+	name      string         // client side: as configured
+	entrances []*entrance    // client side
+	addr      netip.AddrPort // server side
 
-	mu    sync.Mutex
-	lanes []*lane     // those in use; never changed in place
-	gen   *generation // client side: generation whose lanes run
+	mu     sync.Mutex
+	active *entrance   // the one that data is sent to
+	gen    *generation // client side: generation whose lanes run
 
-	traffic atomic.Int64 // bytes in both directions
-	probing sync.Mutex   // client side: its lanes look for paths one at a time
+	traffic atomic.Int64  // bytes in both directions
+	probing sync.Mutex    // client side: only one lane at a time looks for paths
+	joined  chan struct{} // client side: an entrance has a new connection
 }
 
-// lane is one of the HTTP connections of an endpoint. Each works as if it were the
+// entrance is one of the ways into a server, such as a CDN or its own address. A client
+// is connected to all of them. It sends to one of them only, and the server answers
+// where it last heard from the client, as always in WireGuard. A server's endpoint
+// has a single entrance.
+type entrance struct {
+	*endpoint
+	label string // client side: for log messages
+	url   *url.URL
+	mode  mode
+
+	// These are guarded by endpoint.mu.
+	lanes   []*lane       // those in use; never changed in place
+	session *session      // client side: that of the first lane, or nil if it has none
+	delay   time.Duration // client side: when last compared
+}
+
+// lane is one of the HTTP connections of an entrance. Each works as if it were the
 // only one, with queues of its own. The connections inside the tunnel are spread
 // over the lanes by their hash, so each keeps its order, and waits for the
 // retransmission of lost packets only on its lane.
@@ -551,7 +580,7 @@ type endpoint struct {
 // takes the place of the old one. That one stays open for a while, since what is on
 // its way there would be lost.
 type lane struct {
-	*endpoint
+	*entrance
 	label string // client side: for log messages
 	first bool   // client side
 	id    string // "client.lane", or empty if there is only one
@@ -562,11 +591,11 @@ type lane struct {
 func (e *endpoint) current() []*lane {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.lanes
+	return e.active.lanes
 }
 
 // attach puts l in use, in place of an older lane with the same ID, if any.
-func (e *endpoint) attach(l *lane) {
+func (e *entrance) attach(l *lane) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	lanes := []*lane{l}
@@ -580,7 +609,7 @@ func (e *endpoint) attach(l *lane) {
 	e.lanes = lanes
 }
 
-func (e *endpoint) detach(l *lane) {
+func (e *entrance) detach(l *lane) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.lanes = slices.DeleteFunc(slices.Clone(e.lanes), func(o *lane) bool { return o == l })
@@ -591,15 +620,18 @@ func (e *endpoint) SrcToString() string { return "" }
 func (e *endpoint) SrcIP() netip.Addr   { return netip.Addr{} }
 func (e *endpoint) DstIP() netip.Addr   { return e.addr.Addr() }
 
+// DstToString tells which entrance is in use, for the interface to WireGuard's state.
 func (e *endpoint) DstToString() string {
-	if e.url != nil {
-		return e.name
+	if e.entrances == nil {
+		return e.addr.String()
 	}
-	return e.addr.String()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.active.label
 }
 
 func (e *endpoint) DstToBytes() []byte {
-	if e.url != nil {
+	if e.entrances != nil {
 		return []byte(e.name)
 	}
 	b, _ := e.addr.MarshalBinary()
@@ -609,26 +641,38 @@ func (e *endpoint) DstToBytes() []byte {
 func (e *endpoint) ensureClient(b *Bind, g *generation) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.gen != g {
-		e.gen = g
-		n := b.opts.Connections
-		if (n > 1 || b.opts.TryPaths > 0) && e.mode != modeH2 && e.mode != modeH1 {
-			b.opts.Logf("%s: ignoring Connections and TryPaths, which need h2:// or wss://", e.name)
-			n = 1
+	if e.gen == g {
+		return
+	}
+	e.gen, e.active = g, e.entrances[0]
+	for _, n := range e.entrances {
+		n.session, n.delay = nil, math.MaxInt64
+		n.connect(b, g)
+	}
+	if len(e.entrances) > 1 {
+		go b.compareEntrances(g, e)
+	}
+}
+
+// connect starts the lanes of e.
+func (e *entrance) connect(b *Bind, g *generation) {
+	n := b.opts.Connections
+	if (n > 1 || b.opts.TryPaths > 0) && e.mode != modeH2 && e.mode != modeH1 {
+		b.opts.Logf("%s: ignoring Connections and TryPaths, which need h2:// or wss://", e.label)
+		n = 1
+	}
+	client := rand.Text()
+	for i := range n {
+		l := &lane{entrance: e, label: e.label, sendQueues: b.newQueues()}
+		if n > 1 {
+			l.id = fmt.Sprintf("%s.%d", client, i)
 		}
-		client := rand.Text()
-		for i := range n {
-			l := &lane{endpoint: e, label: e.name, sendQueues: b.newQueues()}
-			if n > 1 {
-				l.id = fmt.Sprintf("%s.%d", client, i)
-			}
-			if i == 0 {
-				l.first = true
-				e.lanes = []*lane{l}
-			} else {
-				l.label = fmt.Sprintf("%s (%d)", e.name, i+1)
-			}
-			go l.runClient(b, g)
+		if i == 0 {
+			l.first = true
+			e.lanes = []*lane{l}
+		} else {
+			l.label = fmt.Sprintf("%s (%d)", e.label, i+1)
 		}
+		go l.runClient(b, g)
 	}
 }

@@ -26,8 +26,8 @@ type details struct {
 }
 
 type peerView struct {
-	key                 string
-	handshake, transfer *walk.LineEdit
+	key                           string
+	endpoint, handshake, transfer *walk.LineEdit // endpoint is nil if there is only one
 }
 
 func (w *window) showDetails() {
@@ -52,15 +52,19 @@ func (w *window) showDetails() {
 	setText(d.toggle, map[bool]string{true: "激活(&A)", false: "停用(&A)"}[state == svc.Stopped || state == svc.StartPending])
 	d.toggle.SetEnabled(!w.busy && (state == svc.Stopped && d.valid || state == svc.Running))
 	for _, p := range d.peers {
-		handshake, transfer := "", ""
+		endpoint, handshake, transfer := "", "", ""
 		if state == svc.Running && w.status.stats != nil {
 			if s := w.status.stats.peers[p.key]; s != nil {
+				endpoint = s.endpoint
 				handshake = "还没有"
 				if !s.handshake.IsZero() {
 					handshake = formatAgo(time.Since(s.handshake))
 				}
 				transfer = fmt.Sprintf("已接收 %s，已发送 %s", formatBytes(s.rx), formatBytes(s.tx))
 			}
+		}
+		if p.endpoint != nil {
+			setText(p.endpoint, orDash(endpoint))
 		}
 		setText(p.handshake, orDash(handshake))
 		setText(p.transfer, orDash(transfer))
@@ -141,6 +145,9 @@ func (w *window) buildDetails(name, text string, err error) {
 			peer.add("预共享密钥", "已启用")
 		}
 		peer.add("服务器", p.Endpoint)
+		if strings.Contains(p.Endpoint, ",") {
+			peer = append(peer, label("当前入口"), value("", &v.endpoint))
+		}
 		peer.add("允许的 IP", join(p.AllowedIPs))
 		if p.Keepalive > 0 {
 			peer.add("保活间隔", fmt.Sprintf("%d 秒", p.Keepalive))

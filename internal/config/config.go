@@ -53,7 +53,7 @@ type Peer struct {
 	PublicKey    string
 	PresharedKey string
 	AllowedIPs   []netip.Prefix
-	Endpoint     string
+	Endpoint     string // one or more URLs of the same server, separated by commas
 	Keepalive    int
 }
 

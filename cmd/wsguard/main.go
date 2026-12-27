@@ -325,15 +325,17 @@ func resolveEndpoints(ctx context.Context, cfg *config.Config, resolve func(cont
 		if p.Endpoint == "" {
 			continue
 		}
-		u, err := url.Parse(p.Endpoint)
-		if err != nil {
-			continue // IpcSet reports it
+		for s := range strings.SplitSeq(p.Endpoint, ",") {
+			u, err := url.Parse(strings.TrimSpace(s))
+			if err != nil {
+				continue // IpcSet reports it
+			}
+			addrs, err := resolve(ctx, u.Hostname())
+			if err != nil {
+				log.Printf("warning: resolve %s: %v", u.Hostname(), err)
+			}
+			out = append(out, addrs...)
 		}
-		addrs, err := resolve(ctx, u.Hostname())
-		if err != nil {
-			log.Printf("warning: resolve %s: %v", u.Hostname(), err)
-		}
-		out = append(out, addrs...)
 	}
 	return out
 }

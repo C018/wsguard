@@ -23,7 +23,8 @@ const (
 	// connection in use, so that any other would seem faster.
 	quietBytes = 64 << 10
 
-	// Another path must be faster by a tenth, and by this much, to be worth moving.
+	// Another path or entrance must be faster by a tenth, and by this much, to be
+	// worth moving.
 	minGain = 2 * time.Millisecond
 )
 
@@ -99,16 +100,27 @@ func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session
 		}
 	}()
 
-	delays = make([]time.Duration, len(all))
+	delays = e.compare(all)
+	if delays != nil {
+		best = all[fastest(delays)]
+	}
+	return best, delays
+}
+
+// compare returns how fast the sessions answer, or nil if it cannot tell. The first
+// is the one in use.
+func (e *endpoint) compare(all []*session) []time.Duration {
+	delays := make([]time.Duration, len(all))
 	for samples, tries := 0, 0; samples < pathSamples; tries++ {
-		if tries == 3*pathSamples || cur.ctx.Err() != nil {
-			return cur, nil
+		if tries == 3*pathSamples || all[0].ctx.Err() != nil {
+			return nil
 		}
 		// All at the same time, so that what disturbs all of them does not matter.
 		before := e.traffic.Load()
 		sample := make([]time.Duration, len(all))
+		var wg sync.WaitGroup
 		for i, s := range all {
-			wg.Go(func() { sample[i] = s.link.(*wsLink).delay(s.ctx) })
+			wg.Go(func() { sample[i] = s.delay() })
 		}
 		wg.Wait()
 		time.Sleep(pathSampleGap)
@@ -123,21 +135,27 @@ func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session
 	for i := range delays {
 		delays[i] = delays[i].Round(100 * time.Microsecond)
 	}
+	return delays
+}
+
+// fastest returns which delay is the shortest, or 0 if it is not much shorter than
+// the first.
+func fastest(delays []time.Duration) int {
 	i := slices.Index(delays, slices.Min(delays))
 	if delays[0]-delays[i] > max(delays[0]/10, minGain) {
-		best = all[i]
+		return i
 	}
-	return best, delays
+	return 0
 }
 
 // delay is how long the server takes to answer. A lost packet makes that much
 // longer, so the average of several shows a path with losses too. No answer counts
 // as a very late one.
-func (l *wsLink) delay(ctx context.Context) time.Duration {
-	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+func (s *session) delay() time.Duration {
+	ctx, cancel := context.WithTimeout(s.ctx, writeTimeout)
 	defer cancel()
 	start := time.Now()
-	if l.ws.Ping(ctx) != nil {
+	if s.ping(ctx) != nil {
 		return writeTimeout
 	}
 	return time.Since(start)

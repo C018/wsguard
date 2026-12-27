@@ -42,11 +42,13 @@ func (e *lane) start(g *generation, l link) *session {
 // when a connection is lost, since the server cannot reach this side otherwise.
 func (e *lane) runClient(b *Bind, g *generation) {
 	h3Down := false // the last h3 attempt failed; do not wait for the next
+	failed := false
 	backoff := time.Duration(0)
 	for g.ctx.Err() == nil {
 		l, pending, err := b.connect(g.ctx, e, h3Down)
 		if err == nil {
 			b.opts.Logf("%s: connected via %s", e.label, l.mode())
+			failed = false
 			start := time.Now()
 			if !e.first {
 				e.attach(e)
@@ -61,8 +63,10 @@ func (e *lane) runClient(b *Bind, g *generation) {
 			}
 		}
 		backoff = min(max(backoff*2, minBackoff), maxBackoff)
-		if err != nil && g.ctx.Err() == nil {
+		// Once is enough while another entrance works.
+		if err != nil && g.ctx.Err() == nil && !(failed && e.standby()) {
 			b.opts.Logf("%s: %v; retrying in %v", e.label, err, backoff)
+			failed = true
 		}
 		e.discard(g.ctx, backoff)
 	}
@@ -81,11 +85,19 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 	if err := e.takeOver(cur); err != nil {
 		return h3Down
 	}
-	if b.opts.Connected != nil && e.first {
-		// A handshake from before would make the server ignore the new one, as
-		// WireGuard limits how fast they may follow each other.
+	if e.standby() {
+		// The server would answer here to what is left from before.
 		e.discardControl()
-		b.opts.Connected(e.name, false)
+		e.data.clear()
+	}
+	if e.first {
+		if b.opts.Connected != nil {
+			// A handshake from before would make the server ignore the new one, as
+			// WireGuard limits how fast they may follow each other.
+			e.discardControl()
+		}
+		b.setSession(g, e.entrance, cur)
+		defer b.setSession(g, e.entrance, nil)
 	}
 	for {
 		var err error
@@ -99,8 +111,8 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 			time.AfterFunc(retireDelay, cur.cancel)
 			cur, better, h3Down = s, b.findPath(g, e, s, b.opts.ProbeInterval), false
 			err = e.takeOver(cur)
-			if b.opts.Connected != nil && e.first {
-				b.opts.Connected(e.name, true)
+			if e.first {
+				b.setSession(g, e.entrance, cur)
 			}
 		case d := <-e.control:
 			err = e.sendQueued(cur.ctx, cur, d)
@@ -187,7 +199,7 @@ func (b *Bind) attempt(ctx context.Context, e *lane, m mode) *attempt {
 func (b *Bind) dial(ctx context.Context, e *lane, m mode) (link, error) {
 	switch m {
 	case modeH3:
-		return b.dialH3(ctx, e.url)
+		return b.dialH3(ctx, e)
 	case modeH2:
 		return b.dialWebSocket(ctx, e)
 	default:

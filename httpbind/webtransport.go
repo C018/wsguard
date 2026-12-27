@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"slices"
 	"time"
 
@@ -63,6 +62,7 @@ type wtLink struct {
 	ctx     context.Context // done when the session has ended
 	cancel  context.CancelFunc
 	dispose func()
+	head    func(context.Context) error // client side: makes a request
 
 	sent    uint32           // used by send only: number of the last message in parts
 	out     []byte           // used by send only
@@ -82,6 +82,10 @@ func newWTLink(str h3Stream, dispose func()) *wtLink {
 }
 
 func (l *wtLink) mode() mode { return modeH3 }
+
+// ping makes a request that the server refuses, since WebTransport has no pings, and
+// QUIC's own measurement contains the time by which acknowledgments are delayed.
+func (l *wtLink) ping(ctx context.Context) error { return l.head(ctx) }
 
 func (l *wtLink) close() {
 	l.cancel()
@@ -179,7 +183,8 @@ func (l *wtLink) join(p []byte) []byte {
 	return slices.Concat(a.data, b.data)
 }
 
-func (b *Bind) dialH3(ctx context.Context, u *url.URL) (_ link, err error) {
+func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
+	u := e.url
 	host, port, err := net.SplitHostPort(hostPort(u))
 	if err != nil {
 		return nil, err
@@ -205,7 +210,11 @@ func (b *Bind) dialH3(ctx context.Context, u *url.URL) (_ link, err error) {
 			dispose()
 		}
 	}()
-	qc, err := qt.Dial(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, uint16(portNum))), b.clientTLS(u, http3.NextProtoH3), quicConfig())
+	cfg := quicConfig()
+	if p := e.pinging(); p == fastPings {
+		cfg.KeepAlivePeriod, cfg.MaxIdleTimeout = p.interval, p.timeout
+	}
+	qc, err := qt.Dial(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, uint16(portNum))), b.clientTLS(u, http3.NextProtoH3), cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -242,10 +251,22 @@ func (b *Bind) dialH3(ctx context.Context, u *url.URL) (_ link, err error) {
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return newWTLink(str, func() {
+	l := newWTLink(str, func() {
 		cc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		dispose()
-	}), nil
+	})
+	l.head = func(ctx context.Context) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, hu.String(), nil)
+		if err != nil {
+			return err
+		}
+		resp, err := cc.RoundTrip(req)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}
+	return l, nil
 }
 
 func acceptH3(w http.ResponseWriter, r *http.Request) (link, error) {

@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -199,13 +201,18 @@ func setupLanes(t *testing.T, scheme string, lanes int) (*env, *countedConns) {
 
 // setupDial makes a tunnel whose client uses o.
 func setupDial(t *testing.T, scheme string, o httpbind.Options) *env {
+	return setupEndpoint(t, scheme+"://127.0.0.1:PORT/", o)
+}
+
+// setupEndpoint puts the server's port in place of PORT.
+func setupEndpoint(t *testing.T, endpoint string, o httpbind.Options) *env {
 	srvTLS, cliTLS, err := selfcert.ForTest("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{log: &eventLog{t: t}, srv: newServer(t, srvTLS, httpbind.Options{Token: "secret"})}
 	o.Token, o.TLSConfig, o.Logf = "secret", cliTLS, e.log.Logf
-	e.Pair, err = wgtest.NewPair(e.srv.bind, httpbind.New(o), fmt.Sprintf("%s://127.0.0.1:%d/", scheme, e.srv.port), httpbind.MTU)
+	e.Pair, err = wgtest.NewPair(e.srv.bind, httpbind.New(o), strings.ReplaceAll(endpoint, "PORT", strconv.Itoa(e.srv.port)), httpbind.MTU)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 type stats struct{ peers map[string]*peerStats }
 
 type peerStats struct {
+	endpoint  string    // the URL in use
 	handshake time.Time // zero if there was none
 	rx, tx    uint64
 }
@@ -47,6 +48,8 @@ func readStats(c net.Conn) (*stats, error) {
 		case "public_key":
 			p = &peerStats{}
 			s.peers[v] = p
+		case "endpoint":
+			p.endpoint = v
 		case "last_handshake_time_sec":
 			if n > 0 {
 				p.handshake = time.Unix(n, 0)

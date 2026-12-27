@@ -83,12 +83,12 @@ func TestStats(t *testing.T) {
 	here, there = net.Pipe()
 	go func() {
 		there.Read(make([]byte, 99))
-		there.Write([]byte("public_key=aa\nlast_handshake_time_sec=100\ntx_bytes=5\nrx_bytes=7\npublic_key=bb\ntx_bytes=1\nerrno=0\n\n"))
+		there.Write([]byte("public_key=aa\nendpoint=wss://x/\nlast_handshake_time_sec=100\ntx_bytes=5\nrx_bytes=7\npublic_key=bb\ntx_bytes=1\nerrno=0\n\n"))
 	}()
 	if s, err = readStats(here); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := *s.peers["aa"], *s.peers["bb"]; a != (peerStats{time.Unix(100, 0), 7, 5}) || b != (peerStats{tx: 1}) {
+	if a, b := *s.peers["aa"], *s.peers["bb"]; a != (peerStats{"wss://x/", time.Unix(100, 0), 7, 5}) || b != (peerStats{tx: 1}) {
 		t.Fatalf("stats: %+v %+v", a, b)
 	}
 }

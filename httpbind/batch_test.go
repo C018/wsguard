@@ -44,7 +44,9 @@ func TestSendOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	lane := &lane{endpoint: &endpoint{}, sendQueues: b.newQueues()}
+	ep := &endpoint{}
+	ep.active = &entrance{endpoint: ep}
+	lane := &lane{entrance: ep.active, sendQueues: b.newQueues()}
 	lane.attach(lane)
 	send := func(msgs ...[]byte) {
 		if err := b.Send(msgs, lane.endpoint); err != nil {
@@ -167,10 +169,10 @@ func testOldServer(t *testing.T, protocols ...string) {
 	b := New(Options{TLSConfig: &tls.Config{InsecureSkipVerify: true}})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := b.dialH1(ctx, &lane{endpoint: &endpoint{url: u}, id: "a.1"}); !errors.Is(err, errNoLanes) {
+	if _, err := b.dialH1(ctx, &lane{entrance: &entrance{endpoint: &endpoint{}, url: u}, id: "a.1"}); !errors.Is(err, errNoLanes) {
 		t.Errorf("second lane: %v", err)
 	}
-	l, err := b.dialH1(ctx, &lane{endpoint: &endpoint{url: u}, id: "a.0", first: true})
+	l, err := b.dialH1(ctx, &lane{entrance: &entrance{endpoint: &endpoint{}, url: u}, id: "a.0", first: true})
 	if err != nil {
 		t.Fatal(err)
 	}

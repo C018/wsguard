@@ -22,8 +22,22 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// pingInterval is below the 60s and 100s idle limits common in proxies.
-const pingInterval = 25 * time.Second
+// pinging is how a client finds out that a connection is dead.
+type pinging struct{ interval, timeout time.Duration }
+
+var (
+	// slowPings are below the 60s and 100s idle limits common in proxies.
+	slowPings = pinging{25 * time.Second, writeTimeout}
+	// fastPings are for a client that has another entrance to turn to.
+	fastPings = pinging{time.Second, 3 * time.Second}
+)
+
+func (e *endpoint) pinging() pinging {
+	if len(e.entrances) > 1 {
+		return fastPings
+	}
+	return slowPings
+}
 
 func init() { xconnect.Restore() }
 
@@ -68,15 +82,15 @@ type wsLink struct {
 	in      bytes.Buffer // used by recv only: rest of the last message
 }
 
-func newWSLink(ws *websocket.Conn, conn *corkedConn, m mode, ping bool) *wsLink {
+func newWSLink(ws *websocket.Conn, conn *corkedConn, m mode, p *pinging) *wsLink {
 	ws.SetReadLimit(maxDatagram)
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &wsLink{ws: ws, conn: conn, m: m, cancel: cancel, batched: ws.Subprotocol() != ""}
 	if l.batched {
 		ws.SetReadLimit(maxBatch)
 	}
-	if ping {
-		go l.ping(ctx)
+	if p != nil {
+		go l.keepAlive(ctx, *p)
 	}
 	return l
 }
@@ -87,7 +101,8 @@ func newClientLink(e *lane, ws *websocket.Conn, conn *corkedConn, m mode) (link,
 		ws.CloseNow()
 		return nil, errNoLanes
 	}
-	return newWSLink(ws, conn, m, true), nil
+	p := e.pinging()
+	return newWSLink(ws, conn, m, &p), nil
 }
 
 func (l *wsLink) mode() mode { return l.m }
@@ -154,17 +169,19 @@ func (l *wsLink) recv(ctx context.Context) (datagram, error) {
 
 var errMalformedBatch = errors.New("httpbind: malformed batch")
 
-// ping detects dead paths and keeps idle connections open through proxies.
-func (l *wsLink) ping(ctx context.Context) {
-	t := time.NewTicker(pingInterval)
+func (l *wsLink) ping(ctx context.Context) error { return l.ws.Ping(ctx) }
+
+// keepAlive detects dead paths and keeps idle connections open through proxies.
+func (l *wsLink) keepAlive(ctx context.Context, p pinging) {
+	t := time.NewTicker(p.interval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pctx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := l.ws.Ping(pctx)
+			pctx, cancel := context.WithTimeout(ctx, p.timeout)
+			err := l.ping(pctx)
 			cancel()
 			if err != nil {
 				l.close()
@@ -215,7 +232,7 @@ func acceptH1(w http.ResponseWriter, r *http.Request) (link, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newWSLink(ws, &h.conn, modeH1, false), nil
+	return newWSLink(ws, &h.conn, modeH1, nil), nil
 }
 
 // corkedTransport and corkedHijacker put a corkedConn below the websocket package,
@@ -322,7 +339,7 @@ func acceptH2(w http.ResponseWriter, r *http.Request) (link, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newWSLink(ws, &h.conn, modeH2, false), nil
+	return newWSLink(ws, &h.conn, modeH2, nil), nil
 }
 
 // h2Hijacker makes an extended CONNECT stream look like a hijackable HTTP/1.1
