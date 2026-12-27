@@ -117,6 +117,9 @@ type Options struct {
 	// turns. The default is 0, which keeps the paths of the first connections. See
 	// findPath.
 	TryPaths int
+	// Redundant makes a client with several entrances send what needs little
+	// bandwidth over all of them, and the server answer likewise. See group.
+	Redundant bool
 	// Logf receives connection state changes.
 	Logf func(format string, args ...any)
 	// Connected is called on clients after every connection to an endpoint, named
@@ -140,6 +143,7 @@ type Bind struct {
 	mu      sync.Mutex
 	gen     *generation          // nil while closed
 	clients map[string]*entrance // server side: those with several connections, by ID
+	groups  map[string]*group    // server side: those with Options.Redundant, by ID
 }
 
 // generation is the state between one Open and the matching Close. WireGuard
@@ -234,7 +238,7 @@ func New(opts Options) *Bind {
 	if opts.ListenUDP == nil {
 		opts.ListenUDP = func(netip.Addr) (net.PacketConn, error) { return net.ListenUDP("udp", nil) }
 	}
-	return &Bind{opts: opts, clients: map[string]*entrance{}}
+	return &Bind{opts: opts, clients: map[string]*entrance{}, groups: map[string]*group{}}
 }
 
 // Open implements conn.Bind. There is no port to listen on, so port is echoed.
@@ -289,6 +293,13 @@ func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 		e.entrances = append(e.entrances, &entrance{endpoint: e, label: s, url: u, mode: m})
 	}
 	e.active = e.entrances[0]
+	if b.opts.Redundant && len(e.entrances) > 1 {
+		e.group = &group{}
+		client := rand.Text()
+		for i, n := range e.entrances {
+			n.redundantID = fmt.Sprintf("%s.%d", client, i)
+		}
+	}
 	return e, nil
 }
 
@@ -305,27 +316,40 @@ func (b *Bind) Send(bufs [][]byte, cep conn.Endpoint) error {
 	if ep.entrances != nil {
 		ep.ensureClient(b, g)
 	}
-	lanes := ep.current()
+	lanes, others := ep.current(), ep.others()
+	if len(lanes) == 0 && len(others) > 0 {
+		lanes, others = others[0], others[1:]
+	}
 	if len(lanes) == 0 {
 		return net.ErrClosed // the client went away; it has to reconnect to us
 	}
 	now := time.Now()
 	for _, p := range bufs {
 		ep.traffic.Add(int64(len(p)))
-		l := lanes[int(flow.Of(p)>>16)%len(lanes)] // the fair queue uses the lower bits
-		d := copyDatagram(p)
-		d.at = now
-		if !isControl(p) {
-			l.data.push(d, p)
-			continue
-		}
-		select {
-		case l.control <- d:
-		default:
-			d.free()
+		queue(lanes, p, now)
+		if len(others) > 0 && !isControl(p) && ep.group.mayCopy(p, len(others), now) {
+			for _, o := range others {
+				queue(o, p, now)
+			}
 		}
 	}
 	return nil
+}
+
+// queue queues a copy of p on one of the lanes.
+func queue(lanes []*lane, p []byte, now time.Time) {
+	l := lanes[int(flow.Of(p)>>16)%len(lanes)] // the fair queue uses the lower bits
+	d := copyDatagram(p)
+	d.at = now
+	if !isControl(p) {
+		l.data.push(d, p)
+		return
+	}
+	select {
+	case l.control <- d:
+	default:
+		d.free()
+	}
 }
 
 func (g *generation) receive(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
@@ -391,7 +415,7 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sendQueues: b.newQueues(),
 		cancel:     cancel,
 	}
-	defer b.join(ln)()
+	defer b.join(ln, r.Header.Get(redundantHeader))()
 	b.opts.Logf("%s: connected via %s", logAddr(r), l.mode())
 	sender := make(chan struct{})
 	go func() {
@@ -421,14 +445,17 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // join attaches l to the endpoint of its client, which is l's own if there is no
 // other. The returned function detaches it.
-func (b *Bind) join(l *lane) (leave func()) {
+func (b *Bind) join(l *lane, redundantID string) (leave func()) {
 	client, _, _ := strings.Cut(l.id, ".")
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if e := b.clients[client]; e != nil {
 		l.entrance = e
-	} else if client != "" {
-		b.clients[client] = l.entrance
+	} else {
+		if client != "" {
+			b.clients[client] = l.entrance
+		}
+		l.leaveGroup = b.joinGroup(l.endpoint, redundantID)
 	}
 	l.attach(l)
 	return func() {
@@ -437,6 +464,7 @@ func (b *Bind) join(l *lane) (leave func()) {
 		l.detach(l)
 		if len(l.current()) == 0 { // a client's only entrance is the active one
 			delete(b.clients, client)
+			l.leaveGroup()
 		}
 	}
 }
@@ -455,8 +483,11 @@ func (b *Bind) authorized(r *http.Request) bool {
 		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.opts.Token)) == 1
 }
 
-func (b *Bind) requestHeader() http.Header {
+func (b *Bind) requestHeader(e *lane) http.Header {
 	h := http.Header{}
+	if e.redundantID != "" {
+		h.Set(redundantHeader, e.redundantID)
+	}
 	if b.opts.Token != "" {
 		h.Set("Authorization", "Bearer "+b.opts.Token)
 	}
@@ -530,6 +561,9 @@ func readLoop(ctx context.Context, l link, g *generation, ep *endpoint) {
 func (g *generation) deliver(ctx context.Context, d datagram, ep *endpoint) bool {
 	ep.traffic.Add(int64(d.n))
 	d.ep = ep
+	if ep.group != nil && ep.entrances == nil {
+		d.ep = ep.group.received(ep, d.bytes(), time.Now())
+	}
 	select {
 	case g.recv <- d:
 		return true
@@ -545,6 +579,9 @@ type endpoint struct {
 	name      string         // client side: as configured
 	entrances []*entrance    // client side
 	addr      netip.AddrPort // server side
+	group     *group         // only with Options.Redundant
+
+	leaveGroup func() // server side
 
 	mu     sync.Mutex
 	active *entrance   // the one that data is sent to
@@ -564,6 +601,8 @@ type entrance struct {
 	label string // client side: for log messages
 	url   *url.URL
 	mode  mode
+
+	redundantID string // client side: only with Options.Redundant
 
 	// These are guarded by endpoint.mu.
 	lanes   []*lane       // those in use; never changed in place
@@ -652,6 +691,8 @@ func (e *endpoint) ensureClient(b *Bind, g *generation) {
 	}
 	if len(e.entrances) > 1 {
 		go b.compareEntrances(g, e)
+	} else if b.opts.Redundant {
+		b.opts.Logf("%s: ignoring Redundant, which needs several entrances", e.name)
 	}
 }
 

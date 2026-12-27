@@ -182,12 +182,12 @@ func TestEditClient(t *testing.T) {
 		t.Fatal(err, out)
 	}
 	conf := filepath.Join(dir, "client.conf")
-	must(t, conf, "2", "11", "10.9.0.0/24", "2", "9", "http://x", "h3://vpn.example.com/p", "2", "3", "tok", "2", "12", "-", "2", "6", "9", "8", "2", "7", "8", "9", "2", "8", "0", "53, 5000-5010", "3")
+	must(t, conf, "2", "13", "10.9.0.0/24", "2", "11", "http://x", "h3://vpn.example.com/p", "2", "3", "tok", "2", "14", "-", "2", "6", "9", "8", "2", "7", "8", "9", "2", "8", "1", "yes", "2", "9", "yes", "2", "10", "0", "53, 5000-5010", "3")
 	c, err := parse(newConfFile(read(t, dir, "client.conf")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := c.Peers[0]; c.Token != "tok" || p.Endpoint != "h3://vpn.example.com/p" || p.AllowedIPs[0].String() != "10.9.0.0/24" || p.Keepalive != 0 || c.Connections != 8 || c.TryPaths != 9 || len(c.DirectUDPPorts) != 2 {
+	if p := c.Peers[0]; c.Token != "tok" || p.Endpoint != "h3://vpn.example.com/p" || p.AllowedIPs[0].String() != "10.9.0.0/24" || p.Keepalive != 0 || c.Connections != 8 || c.TryPaths != 9 || !c.Redundant || !c.MPTCP || len(c.DirectUDPPorts) != 2 {
 		t.Errorf("%+v", c)
 	}
 	// An early end of the input changes nothing.

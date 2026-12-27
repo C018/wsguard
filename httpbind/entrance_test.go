@@ -206,6 +206,57 @@ func TestEntrancesFindPaths(t *testing.T) {
 	}
 }
 
+// With Redundant, nobody notices that the entrance in use has disappeared. Large
+// transfers still use one entrance only.
+func TestRedundant(t *testing.T) {
+	for _, tc := range []struct {
+		schemes string
+		lanes   int
+	}{{"wss", 1}, {"h2", 1}, {"wss", 3}, {"wss h3", 1}} {
+		t.Run(fmt.Sprint(tc.schemes, tc.lanes), func(t *testing.T) {
+			t.Parallel()
+			a, b := newPath(10, 0), newPath(15, 0)
+			if strings.Contains(tc.schemes, "h3") { // it has no emulated path
+				a = newPath(0, 0)
+			}
+			e, r := setupEntrances(t, httpbind.Options{Connections: tc.lanes, Redundant: true}, strings.Fields(tc.schemes), a, b)
+			echo(t, e.dial(t), 16)
+			e.log.wait("delays:", 10*time.Second)
+			e.inUse(t, "a", time.Second)
+			before := handshake(t, e.Pair)
+
+			n := b.bytes.Load()
+			echo(t, e.dial(t), 8<<20)
+			if n = b.bytes.Load() - n; n > 2<<20 {
+				t.Errorf("a transfer of 8 MB took %d bytes on the other entrance", n)
+			}
+			time.Sleep(300 * time.Millisecond)
+
+			stop := e.ping(t)
+			time.Sleep(time.Second)
+			a.cut.Store(true)
+			e.inUse(t, "b", 5*time.Second)
+			time.Sleep(time.Second)
+			longest := stop()
+			t.Logf("longest answer when the entrance disappeared: %v", longest)
+			if longest > 180*time.Millisecond { // a lost packet takes at least 200 ms
+				t.Error("this was not seamless")
+			}
+			if after := handshake(t, e.Pair); after != before {
+				t.Errorf("handshake repeated: %s -> %s", before, after)
+			}
+			if strings.Contains(tc.schemes, "h3") {
+				return // both are equally fast then, so it would not move back
+			}
+			e.uses(t, r, b)
+			a.cut.Store(false)
+			e.inUse(t, "a", 40*time.Second)
+			echo(t, e.dial(t), 1<<20)
+			e.log.print()
+		})
+	}
+}
+
 // Two handshakes at once would hold up the start for 5 seconds.
 func TestStartWithLanes(t *testing.T) {
 	for i := range 12 {

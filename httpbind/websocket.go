@@ -60,7 +60,7 @@ var errNoLanes = errors.New("the server does not support several connections")
 func (b *Bind) dialOptions(e *lane, tr http.RoundTripper) *websocket.DialOptions {
 	o := &websocket.DialOptions{
 		HTTPClient:   &http.Client{Transport: tr},
-		HTTPHeader:   b.requestHeader(),
+		HTTPHeader:   b.requestHeader(e),
 		Subprotocols: []string{batchProtocol},
 	}
 	if e.id != "" {

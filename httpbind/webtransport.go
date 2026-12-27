@@ -236,7 +236,7 @@ func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
 	hu := *u
 	hu.Scheme = "https"
 	req := &http.Request{
-		Method: http.MethodConnect, Proto: "webtransport", URL: &hu, Host: hu.Host, Header: b.requestHeader(),
+		Method: http.MethodConnect, Proto: "webtransport", URL: &hu, Host: hu.Host, Header: b.requestHeader(e),
 	}
 	if err := str.SendRequestHeader(req); err != nil {
 		return nil, err

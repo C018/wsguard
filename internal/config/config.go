@@ -34,6 +34,10 @@ type Config struct {
 	// Client: how many more connections to try every 2 minutes, to find a faster path
 	// for those in use, which take turns. 0 means none.
 	TryPaths int
+	// Client: whether to send what needs little bandwidth over all entrances.
+	Redundant bool
+	// Client: whether to use Multipath TCP, where the system and the server have it.
+	MPTCP bool
 	// Server: Listen accepts HTTPS, with Cert and Key, over H2 (TCP) and H3 (UDP).
 	// ProxyListen accepts cleartext HTTP from a reverse proxy.
 	Listen, ProxyListen, Path, Cert, Key string
@@ -127,10 +131,7 @@ func (c *Config) set(k, v string) (err error) {
 			c.DNS = append(c.DNS, a)
 		}
 	case "nat":
-		c.NAT = v == "yes"
-		if v != "yes" && v != "no" {
-			err = errors.New(`must be "yes" or "no"`)
-		}
+		c.NAT, err = yes(v)
 	case "directudpports":
 		for _, f := range strings.Split(v, ",") {
 			first, last, ok := strings.Cut(strings.TrimSpace(f), "-")
@@ -158,6 +159,10 @@ func (c *Config) set(k, v string) (err error) {
 		if err == nil && c.TryPaths != 0 && (c.TryPaths < 9 || c.TryPaths > 32) {
 			err = errors.New("must be 0, or from 9 to 32")
 		}
+	case "redundant":
+		c.Redundant, err = yes(v)
+	case "mptcp":
+		c.MPTCP, err = yes(v)
 	case "listen":
 		c.Listen = v
 	case "proxylisten":
@@ -187,6 +192,13 @@ func (c *Config) set(k, v string) (err error) {
 		err = errUnknownKey
 	}
 	return err
+}
+
+func yes(v string) (bool, error) {
+	if v != "yes" && v != "no" {
+		return false, errors.New(`must be "yes" or "no"`)
+	}
+	return v == "yes", nil
 }
 
 func (p *Peer) set(k, v string) (err error) {

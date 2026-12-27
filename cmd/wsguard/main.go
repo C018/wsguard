@@ -160,6 +160,7 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 	}
 	var opts httpbind.Options
 	out := outsideTunnel(dev)
+	out.mptcp = cfg.MPTCP
 	direct, around := selectRoutes(cfg, resolveEndpoints(ctx, cfg, out.resolve))
 	if len(around) > 0 {
 		opts.Resolve, opts.DialTCP, opts.ListenUDP = out.resolve, out.dialTCP, out.listenUDP
@@ -167,6 +168,14 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 		if slices.Contains(around, all4) && !slices.Contains(around, all6) {
 			log.Print("warning: IPv6 does not use the tunnel; add ::/0 to AllowedIPs to change that")
 		}
+	}
+	if cfg.MPTCP {
+		if opts.DialTCP == nil {
+			d := new(net.Dialer)
+			d.SetMultipathTCP(true)
+			opts.DialTCP = d.DialContext
+		}
+		opts.DialTCP = logMultipath(opts.DialTCP)
 	}
 	if cfg.NAT {
 		nat, err := withNAT(dev, cfg)
@@ -191,7 +200,7 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 // closes dev.
 func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun.Device, logger *device.Logger, ready func() error) error {
 	opts.Token, opts.Logf = cfg.Token, log.Printf
-	opts.Connections, opts.TryPaths = cfg.Connections, cfg.TryPaths
+	opts.Connections, opts.TryPaths, opts.Redundant = cfg.Connections, cfg.TryPaths, cfg.Redundant
 	if cfg.CertSHA256 != "" {
 		var err error
 		if opts.TLSConfig, err = selfcert.PinnedConfig(cfg.CertSHA256); err != nil {

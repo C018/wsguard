@@ -18,6 +18,7 @@ type outside struct {
 	// control prepares a socket for reaching dst.
 	control  func(dst netip.Addr, c syscall.RawConn) error
 	resolver *net.Resolver
+	mptcp    bool // for dialTCP
 
 	mu    sync.Mutex
 	known map[string][]netip.Addr // the last addresses of each host
@@ -91,7 +92,9 @@ func (o *outside) dialTCP(ctx context.Context, _, address string) (net.Conn, err
 		next++
 		pending++
 		go func() {
-			c, err := o.dialer().DialContext(ctx, "tcp", a)
+			d := o.dialer()
+			d.SetMultipathTCP(o.mptcp)
+			c, err := d.DialContext(ctx, "tcp", a)
 			results <- result{c, err}
 		}()
 	}
