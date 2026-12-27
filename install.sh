@@ -43,7 +43,10 @@ EOF
 say() { printf '%s\n' "$*" >&2; }
 step() { printf '\n==> %s\n' "$*" >&2; }
 die() { printf '\n错误: %s\n' "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
+# 判断命令是否成功时，输出接到管道而不是 /dev/null：有的机器上写 /dev/null 会出错，
+# BusyBox 的 command -v 和一些 pidof 遇到写入错误就算失败。
+quiet() { out=$("$@" 2>&1); }
+have() { quiet command -v "$1"; }
 is_root() { [ "$(id -u)" = 0 ]; }
 
 cleanup() {
@@ -395,9 +398,9 @@ svc_running() {
 	case $init in
 	systemd) systemctl is-active --quiet wsguard ;;
 	# 程序反复退出时 OpenRC 仍算它已启动，所以还要看进程。
-	openrc) rc-service wsguard status >/dev/null 2>&1 && pidof wsguard >/dev/null ;;
+	openrc) quiet rc-service wsguard status && quiet pidof wsguard ;;
 	procd) ubus call service list '{"name":"wsguard"}' 2>/dev/null | grep -q '"running": true' ;;
-	*) "$unit" status >/dev/null 2>&1 ;;
+	*) quiet "$unit" status ;;
 	esac
 }
 
@@ -727,6 +730,7 @@ EOF
 		set -e
 		case $choice$result in
 		0* | 90) return ;; # 退出，或卸载成功
+		10) exec "$manager" --ref "$ref" ;; # 更新成功，换成新版的菜单
 		esac
 	done
 }
