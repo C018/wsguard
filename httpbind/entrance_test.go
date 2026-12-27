@@ -206,6 +206,21 @@ func TestEntrancesFindPaths(t *testing.T) {
 	}
 }
 
+// Two handshakes at once would hold up the start for 5 seconds.
+func TestStartWithLanes(t *testing.T) {
+	for i := range 12 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			e, _ := setupEntrances(t, httpbind.Options{Connections: 3}, []string{"wss"}, newPath(10, 0))
+			start := time.Now()
+			echo(t, e.dial(t), 16)
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("took %v", d)
+			}
+		})
+	}
+}
+
 // An entrance that closes its connections is left at once.
 func TestEntranceCloses(t *testing.T) {
 	t.Parallel()

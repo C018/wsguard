@@ -82,20 +82,20 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 		h3Down = true
 		better = b.probeH3(g, e, cur, pending)
 	}
-	if err := e.takeOver(cur); err != nil {
-		return h3Down
-	}
+	// This comes before takeOver, which sends what is queued.
 	if e.standby() {
 		// The server would answer here to what is left from before.
 		e.discardControl()
 		e.data.clear()
+	} else if e.first && b.opts.Connected != nil {
+		// A handshake from before would make the server ignore the new one, as
+		// WireGuard limits how fast they may follow each other.
+		e.discardControl()
+	}
+	if err := e.takeOver(cur); err != nil {
+		return h3Down
 	}
 	if e.first {
-		if b.opts.Connected != nil {
-			// A handshake from before would make the server ignore the new one, as
-			// WireGuard limits how fast they may follow each other.
-			e.discardControl()
-		}
 		b.setSession(g, e.entrance, cur)
 		defer b.setSession(g, e.entrance, nil)
 	}
