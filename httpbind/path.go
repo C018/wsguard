@@ -35,21 +35,25 @@ const (
 // path, but the next one has another source port and may take another path. That can
 // be much better if one of them is full or takes a detour. So findPath opens many
 // connections, compares how fast they and cur answer, and closes all but the best.
-// It begins after wait, and repeats this since paths change.
-func (b *Bind) findPath(g *generation, e *lane, cur *session, wait time.Duration) <-chan *session {
+// It repeats this since paths change.
+//
+// The lanes of all entrances take turns, one in each ProbeInterval, so that more of
+// them do not open more connections. Those who wait to send to a channel are served
+// in the order in which they came.
+func (b *Bind) findPath(g *generation, e *lane, cur *session) <-chan *session {
 	if _, ok := cur.link.(*wsLink); !ok || b.opts.TryPaths == 0 || e.mode == modeAuto {
 		return nil
 	}
 	out := make(chan *session)
 	go func() {
-		first := wait == 0
-		for ; ; wait = b.opts.ProbeInterval {
+		for first := true; ; {
 			select {
 			case <-cur.ctx.Done():
 				return
-			case <-time.After(wait):
+			case e.search <- struct{}{}:
 			}
 			best, delays := b.comparePaths(g, e, cur)
+			time.AfterFunc(b.opts.ProbeInterval, func() { <-e.search })
 			switch {
 			case best != cur:
 				b.opts.Logf("%s: moving to a faster path: %v instead of %v", e.label, slices.Min(delays), delays[0])
@@ -71,9 +75,6 @@ func (b *Bind) findPath(g *generation, e *lane, cur *session, wait time.Duration
 // comparePaths returns the session to use from now on, which can be cur, and how
 // fast cur and the others answered, or nil if it cannot tell.
 func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session, delays []time.Duration) {
-	e.probing.Lock()
-	defer e.probing.Unlock()
-
 	found := make(chan *session, b.opts.TryPaths)
 	ctx, cancel := context.WithTimeout(cur.ctx, dialTimeout)
 	defer cancel()

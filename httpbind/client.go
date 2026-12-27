@@ -77,7 +77,7 @@ func (e *lane) runClient(b *Bind, g *generation) {
 func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3Down bool) {
 	cur := e.start(g, l)
 	defer func() { cur.cancel() }()
-	better := b.findPath(g, e, cur, 0)
+	better := b.findPath(g, e, cur)
 	if e.mode == modeAuto && l.mode() != modeH3 {
 		h3Down = true
 		better = b.probeH3(g, e, cur, pending)
@@ -109,7 +109,7 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 				b.opts.Logf("%s: moved from %s to %s", e.label, cur.mode(), s.mode())
 			}
 			time.AfterFunc(retireDelay, cur.cancel)
-			cur, better, h3Down = s, b.findPath(g, e, s, b.opts.ProbeInterval), false
+			cur, better, h3Down = s, b.findPath(g, e, s), false
 			err = e.takeOver(cur)
 			if e.first {
 				b.setSession(g, e.entrance, cur)

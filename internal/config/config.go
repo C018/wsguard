@@ -31,8 +31,8 @@ type Config struct {
 	CertSHA256 string
 	// Client: how many WebSocket connections to use at once. 0 means 1.
 	Connections int
-	// Client: how many more connections to try for each one in use, to find a faster
-	// path. 0 means none.
+	// Client: how many more connections to try every 2 minutes, to find a faster path
+	// for those in use, which take turns. 0 means none.
 	TryPaths int
 	// Server: Listen accepts HTTPS, with Cert and Key, over H2 (TCP) and H3 (UDP).
 	// ProxyListen accepts cleartext HTTP from a reverse proxy.

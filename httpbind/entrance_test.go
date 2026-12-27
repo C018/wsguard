@@ -155,7 +155,7 @@ func TestEntrancesFindPaths(t *testing.T) {
 	for _, tc := range []struct {
 		scheme string
 		lanes  int
-	}{{"wss", 1}, {"wss", 3}, {"h2", 3}} {
+	}{{"wss", 1}, {"h2", 1}, {"wss", 2}} {
 		t.Run(fmt.Sprint(tc.scheme, tc.lanes), func(t *testing.T) {
 			t.Parallel()
 			// The first connections take the slow paths, by which b is the last choice.
@@ -170,11 +170,11 @@ func TestEntrancesFindPaths(t *testing.T) {
 				r.paths = append(r.paths, fast[len(fast)-1])
 				routers = append(routers, r)
 			}
-			e, all := setupRouters(t, httpbind.Options{Connections: tc.lanes, TryPaths: 1}, []string{tc.scheme}, routers...)
+			e, all := setupRouters(t, httpbind.Options{Connections: tc.lanes, TryPaths: 1, ProbeInterval: 500 * time.Millisecond}, []string{tc.scheme}, routers...)
 			start := time.Now()
 			stop := e.ping(t)
 			before := handshake(t, e.Pair)
-			e.inUse(t, "b", 30*time.Second)
+			e.inUse(t, "b", 60*time.Second)
 			t.Logf("fastest entrance in use after %v", time.Since(start))
 			for _, host := range "abc" {
 				for i := range tc.lanes {
@@ -182,7 +182,7 @@ func TestEntrancesFindPaths(t *testing.T) {
 					if i > 0 {
 						name += fmt.Sprintf(" (%d)", i+1)
 					}
-					e.log.wait(name+": moving to a faster path", 30*time.Second)
+					e.log.wait(name+": moving to a faster path", 60*time.Second)
 				}
 			}
 			time.Sleep(200 * time.Millisecond)

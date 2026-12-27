@@ -112,8 +112,9 @@ type Options struct {
 	// is closest to plain WireGuard. Each entrance has that many. See lane.
 	Connections int
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
-	// moment for each one in use, to find a faster path for an h2:// or wss://
-	// endpoint. The default is 0, which keeps the path of the first connection. See
+	// moment in each ProbeInterval, to find a faster path for an h2:// or wss://
+	// endpoint. That is the total: all connections in use, of all entrances, take
+	// turns. The default is 0, which keeps the paths of the first connections. See
 	// findPath.
 	TryPaths int
 	// Logf receives connection state changes.
@@ -271,7 +272,7 @@ func (b *Bind) current() *generation {
 
 // ParseEndpoint implements conn.Bind. s has one or more URLs, separated by commas.
 func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	e := &endpoint{name: s, joined: make(chan struct{}, 1)}
+	e := &endpoint{name: s, joined: make(chan struct{}, 1), search: make(chan struct{}, 1)}
 	for _, s := range strings.Split(s, ",") {
 		s = strings.TrimSpace(s)
 		u, err := url.Parse(s)
@@ -551,6 +552,7 @@ type endpoint struct {
 
 	traffic atomic.Int64  // bytes in both directions
 	joined  chan struct{} // client side: an entrance has a new connection
+	search  chan struct{} // client side: full while no lane may look for paths
 }
 
 // entrance is one of the ways into a server, such as a CDN or its own address. A client
@@ -562,8 +564,6 @@ type entrance struct {
 	label string // client side: for log messages
 	url   *url.URL
 	mode  mode
-
-	probing sync.Mutex // client side: only one lane at a time looks for paths
 
 	// These are guarded by endpoint.mu.
 	lanes   []*lane       // those in use; never changed in place

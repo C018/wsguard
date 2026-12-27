@@ -178,7 +178,7 @@ func TestFindPath(t *testing.T) {
 				r.paths = append(r.paths, newPath(60, 0))
 			}
 			r.paths = append(r.paths, newPath(40, 0), fast, newPath(60, 0))
-			e := setupDial(t, tc.scheme, httpbind.Options{Connections: tc.lanes, TryPaths: 1, DialTCP: r.dial})
+			e := setupDial(t, tc.scheme, httpbind.Options{Connections: tc.lanes, TryPaths: 1, DialTCP: r.dial, ProbeInterval: time.Second})
 			stop := e.ping(t)
 			before := handshake(t, e.Pair)
 			for i := range tc.lanes {
@@ -204,6 +204,23 @@ func TestFindPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TryPaths is the limit for all connections of all entrances together.
+func TestTryPathsIsTotal(t *testing.T) {
+	t.Parallel()
+	e, r := setupEntrances(t, httpbind.Options{Connections: 3, TryPaths: 1}, []string{"wss", "h2"}, newPath(5, 0), newPath(10, 0), newPath(15, 0))
+	echo(t, e.dial(t), 16)
+	e.log.wait("keeping the path", 20*time.Second)
+	time.Sleep(5 * time.Second) // the next one would have begun
+	n := int64(0)
+	for _, p := range r.paths {
+		n += p.conns.Load()
+	}
+	if n != 3*3+9 {
+		t.Errorf("opened %d connections", n)
+	}
+	e.log.print()
 }
 
 // A path with losses is worse than one that is a little longer.
