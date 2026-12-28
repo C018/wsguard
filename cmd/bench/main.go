@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/K4NAgod/wsguard/httpbind"
+	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/netem"
 	"github.com/K4NAgod/wsguard/internal/selfcert"
 	"github.com/K4NAgod/wsguard/internal/wgtest"
@@ -46,6 +47,10 @@ var (
 	streams  = flag.Int("streams", 1, "connections inside the tunnel in the bulk transfer")
 	conns    = flag.Int("conns", 0, "short TCP connections to open per second during the bulk transfer")
 	pool     = flag.Int("pool", 1, "WebSocket connections per client")
+
+	performance = flag.String("performance", "standard", "WebSocket performance profile: standard, efficient or smooth")
+	bulkMbps    = flag.Int("bulk-mbps", 0, "smooth profile: pacing target per WebSocket in Mbit/s")
+
 	profile  = flag.String("cpuprofile", "", "write a CPU profile to this file")
 	only     = flag.String("only", "", "with -loopback, run just the tests whose name contains this")
 	mtu      = flag.Int("mtu", 1280, "MTU inside the tunnel")
@@ -60,6 +65,9 @@ var (
 
 func main() {
 	flag.Parse()
+	if err := config.CheckPerformance(*performance, *bulkMbps); err != nil {
+		log.Fatal(err)
+	}
 	if *profile != "" {
 		f, err := os.Create(*profile)
 		if err != nil {
@@ -210,13 +218,15 @@ func emulate(transport string, loss float64, seed uint64) (result, error) {
 		if err != nil {
 			return result{}, err
 		}
-		b := httpbind.New(httpbind.Options{})
+		b := httpbind.New(httpbind.Options{PerformanceProfile: *performance, BulkMbps: *bulkMbps})
 		go httpbind.Serve(ctx, l, pc, srvTLS, b)
 		sb, cb = b, httpbind.New(httpbind.Options{
-			TLSConfig:   cliTLS,
-			Connections: *pool,
-			DialTCP:     client.DialContext,
-			ListenUDP:   func(netip.Addr) (net.PacketConn, error) { return client.ListenUDP(0) },
+			TLSConfig:          cliTLS,
+			PerformanceProfile: *performance,
+			BulkMbps:           *bulkMbps,
+			Connections:        *pool,
+			DialTCP:            client.DialContext,
+			ListenUDP:          func(netip.Addr) (net.PacketConn, error) { return client.ListenUDP(0) },
 		})
 		endpoint = fmt.Sprintf("%s://%s/", transport, underServer)
 	}
