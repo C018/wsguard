@@ -87,9 +87,9 @@ func TestSendOrder(t *testing.T) {
 }
 
 // open returns a server Bind behind HTTP, its URL and a function that receives.
-func open(t *testing.T) (*Bind, string, func() ([]byte, conn.Endpoint)) {
+func open(t *testing.T, opts Options) (*Bind, string, func() ([]byte, conn.Endpoint)) {
 	t.Helper()
-	b := New(Options{})
+	b := New(opts)
 	recv, _, err := b.Open(0)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func open(t *testing.T) (*Bind, string, func() ([]byte, conn.Endpoint)) {
 
 // A client from before batches sends and gets one datagram per message.
 func TestClientWithoutBatches(t *testing.T) {
-	b, url, recv := open(t)
+	b, url, recv := open(t, Options{PerformanceProfile: "efficient"})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, url, nil)
@@ -194,7 +194,7 @@ func testOldServer(t *testing.T, protocols ...string) {
 }
 
 func TestBatchedMessages(t *testing.T) {
-	_, url, recv := open(t)
+	_, url, recv := open(t, Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dial := func() *websocket.Conn {

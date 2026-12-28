@@ -98,6 +98,7 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 		e.discardControl()
 	}
 	w := e.writer(b.opts, cur)
+	defer w.stop()
 	if err := e.takeOver(cur, &w); err != nil {
 		return h3Down
 	}
@@ -117,6 +118,7 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 			time.AfterFunc(retireDelay, cur.cancel)
 			cur, better, h3Down = s, b.findPath(g, e, s), false
 			e.best = s.addr
+			w.stop()
 			w = e.writer(b.opts, cur)
 			err = e.takeOver(cur, &w)
 			if e.first {

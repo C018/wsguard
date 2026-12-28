@@ -182,6 +182,21 @@ func TestLanesReplaced(t *testing.T) {
 	}
 }
 
+// A paced client can reconnect to a server using the default send policy.
+func TestSmoothReconnect(t *testing.T) {
+	conns := &countedConns{}
+	e := setupDial(t, "wss", httpbind.Options{
+		Connections: 2, DialTCP: conns.dial, PerformanceProfile: "smooth", BulkMbps: 80,
+	})
+	c := e.dial(t)
+	echo(t, c, 256<<10)
+	for _, old := range conns.wait(t, 2) {
+		old.Conn.Close()
+	}
+	echo(t, c, 256<<10)
+	conns.wait(t, 2)
+}
+
 // More than one connection is only for those who ask for it.
 func TestOneConnectionByDefault(t *testing.T) {
 	t.Parallel()

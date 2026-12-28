@@ -187,6 +187,7 @@ func (e *editor) change() {
 	} else {
 		keys = append(keys, "CertSHA256", "DNS", "Connections", "TryPaths", "Redundant", "MPTCP", "DirectUDPPorts")
 	}
+	keys = append(keys, "PerformanceProfile", "BulkMbps")
 	split := len(keys) // the rest belong to the peer
 	peers := e.c.peers()
 	if !e.server() && len(peers) > 0 {

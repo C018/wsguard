@@ -267,6 +267,7 @@ type corkedHijacker struct {
 }
 
 func (h *corkedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h.efficient = h.efficient && h.Header().Get("Sec-WebSocket-Protocol") != ""
 	nc, brw, err := http.NewResponseController(h.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
@@ -274,7 +275,7 @@ func (h *corkedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	h.conn.rwc = nc
 	// The WebSocket package flushes each frame. With a large enough writer
 	// the header and payload go out together, without copying into the cork.
-	if h.efficient && h.Header().Get("Sec-WebSocket-Protocol") != "" {
+	if h.efficient {
 		brw.Writer = bufio.NewWriterSize(&h.conn, maxCorked)
 	} else {
 		brw.Writer.Reset(&h.conn)

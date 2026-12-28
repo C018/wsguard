@@ -48,7 +48,7 @@ func h1Writer(t testing.TB, profile string) (*wsLink, *frameRecorder) {
 }
 
 func TestH1Writer(t *testing.T) {
-	for _, profile := range []string{"", "standard", "efficient"} {
+	for _, profile := range []string{"", "standard", "efficient", "smooth"} {
 		l, r := h1Writer(t, profile)
 		for _, sizes := range [][]int{{96}, slices.Repeat([]int{fullSize}, 11), {fullSize, maxDatagram}} {
 			var batch []datagram
@@ -83,14 +83,14 @@ func TestH1Writer(t *testing.T) {
 				t.Fatalf("%q: %d writes", profile, r.writes)
 			}
 		}
-		if (cap(l.conn.buf) == 0) != (profile == "efficient") {
+		if (cap(l.conn.buf) == 0) != (profile == "efficient" || profile == "smooth") {
 			t.Fatalf("%q: cork buffer capacity %d", profile, cap(l.conn.buf))
 		}
 	}
 }
 
 func BenchmarkH1Batch(b *testing.B) {
-	for _, profile := range []string{"standard", "efficient"} {
+	for _, profile := range []string{"standard", "efficient", "smooth"} {
 		b.Run(profile, func(b *testing.B) {
 			l, r := h1Writer(b, profile)
 			q := New(Options{PerformanceProfile: profile})
@@ -108,9 +108,11 @@ func BenchmarkH1Batch(b *testing.B) {
 					d.at = now
 					queues.data.push(d, p)
 				}
-				<-queues.data.ready
-				if err := w.sendQueued(b.Context()); err != nil {
-					b.Fatal(err)
+				for len(queues.data.ready) > 0 {
+					<-queues.data.ready
+					if err := w.sendQueued(b.Context()); err != nil {
+						b.Fatal(err)
+					}
 				}
 			}
 			b.ReportMetric(float64(r.writes)/float64(b.N), "writes/op")

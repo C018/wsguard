@@ -50,6 +50,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/flow"
 	"golang.zx2c4.com/wireguard/conn"
 )
@@ -113,8 +114,12 @@ type Options struct {
 	Connections int
 	// PerformanceProfile selects the WebSocket send policy. The default
 	// ("standard" or "") keeps the usual batching. "efficient" reuses a
-	// batch per writer and combines HTTP/1.1 server writes.
+	// batch per writer and combines HTTP/1.1 server writes. "smooth" also
+	// sends shorter batches when a flow has more than a round's worth.
 	PerformanceProfile string
+	// BulkMbps is an optional pacing target per WebSocket, in Mbit/s, for
+	// backlogged flows in the smooth profile. Zero leaves the rate alone.
+	BulkMbps int
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
 	// moment in each ProbeInterval, to find a faster path for an h2:// or wss://
 	// endpoint. That is the total: all connections in use, of all entrances, take
@@ -247,6 +252,9 @@ func New(opts Options) *Bind {
 
 // Open implements conn.Bind. There is no port to listen on, so port is echoed.
 func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	if err := config.CheckPerformance(b.opts.PerformanceProfile, b.opts.BulkMbps); err != nil {
+		return nil, 0, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.gen != nil {
@@ -426,6 +434,7 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer close(sender)
 		defer cancel()
 		w := ln.writer(b.opts, l)
+		defer w.stop()
 		for {
 			var err error
 			select {
@@ -524,17 +533,23 @@ type writer struct {
 	*sendQueues
 	link
 	batch []datagram
+	pace  *pacer
 }
 
 func (q *sendQueues) writer(opts Options, l link) writer {
 	w := writer{sendQueues: q, link: l}
 	if opts.efficient() && l.mode() != modeH3 {
 		w.batch = make([]datagram, 0, sendBatch)
+		if opts.PerformanceProfile == "smooth" {
+			w.pace = &pacer{mbps: opts.BulkMbps}
+		}
 	}
 	return w
 }
 
-func (o Options) efficient() bool { return o.PerformanceProfile == "efficient" }
+func (o Options) efficient() bool {
+	return o.PerformanceProfile == "efficient" || o.PerformanceProfile == "smooth"
+}
 
 // sendQueued sends first, which came from q.control, and whatever else is already
 // queued, except the data that AQM drops. It does not wait for more, so batching
@@ -560,7 +575,7 @@ func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
 		}
 	}
 	// If there is more data than fits, this makes q.data ready again.
-	batch = q.data.pop(batch, size, time.Now())
+	batch = q.data.pop(batch, size, time.Now(), q.pace)
 	if len(batch) == 0 {
 		return nil
 	}
@@ -733,6 +748,9 @@ func (e *entrance) connect(b *Bind, g *generation) {
 	if (n > 1 || b.opts.TryPaths > 0) && e.mode != modeH2 && e.mode != modeH1 {
 		b.opts.Logf("%s: ignoring Connections and TryPaths, which need h2:// or wss://", e.label)
 		n = 1
+	}
+	if b.opts.efficient() && e.mode == modeH3 {
+		b.opts.Logf("%s: ignoring PerformanceProfile, which applies only to WebSocket", e.label)
 	}
 	client := rand.Text()
 	for i := range n {

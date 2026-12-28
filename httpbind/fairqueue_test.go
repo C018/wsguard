@@ -46,7 +46,7 @@ func (q *queueTest) add(port uint16, size int, at time.Time) (counter uint64) {
 
 func (q *queueTest) all(now time.Time) (counters []uint64) {
 	for q.n > 0 {
-		for _, d := range q.pop(nil, 0, now) {
+		for _, d := range q.pop(nil, 0, now, nil) {
 			counters = append(counters, binary.LittleEndian.Uint64(d.bytes()[8:]))
 			d.free()
 		}
@@ -67,7 +67,7 @@ func TestFairQueueTurns(t *testing.T) {
 		owner[q.add(2, fullSize, now)] = 2
 	}
 	// The first connection has had its turn when a third one starts.
-	first := q.pop(nil, sendBatchBytes-1, now)
+	first := q.pop(nil, sendBatchBytes-1, now, nil)
 	if len(first) != 1 {
 		t.Fatalf("got %d messages", len(first))
 	}
@@ -124,7 +124,7 @@ func TestFairQueueOvertaken(t *testing.T) {
 	q.add(1, 100, now)
 	q.counter = maxOvertaken + 5
 	q.add(2, 100, now)
-	q.pop(nil, 0, now)
+	q.pop(nil, 0, now, nil)
 	q.counter = 3
 	q.add(1, 100, now) // too old by 2
 	q.counter = 6
@@ -141,7 +141,7 @@ func TestFairQueueClear(t *testing.T) {
 		q.add(port, 100, now)
 	}
 	q.clear()
-	if got := q.pop(nil, 0, now); q.n != 0 || len(got) != 0 {
+	if got := q.pop(nil, 0, now, nil); q.n != 0 || len(got) != 0 {
 		t.Fatalf("%d messages left", len(got))
 	}
 	want := q.add(5, 100, now)
