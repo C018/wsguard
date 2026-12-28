@@ -159,6 +159,28 @@ wsguard up conf/server.conf
 - 不要低于 1328，否则部分游戏会严重丢包。例如 Steam 的网络库会发送最大 1328 字节的 UDP 包，并且可能禁止分片。
 - 只用 h2 和 wss 时可以设为 1500。用 h3 时不建议调高：一个数据报装不下的包会拆成两份，丢包率随之变高。路径 MTU 低于 1500 时，默认值也会这样。超过 2500 的包无法发送。
 
+### WebSocket 发送方式
+
+在发送端的 `[Interface]` 中设置 `PerformanceProfile`，例如下载时改服务端。对端无需改动。Linux 和 Windows 上的 HTTP/1.1、HTTP/2 都适用，HTTP/3 不受影响。
+
+```ini
+[Interface]
+PerformanceProfile = efficient
+```
+
+| 模式 | 适用场景 | 发送方式 |
+|---|---|---|
+| `standard`（默认） | 日常使用 | 保持原有的批量发送和公平排队 |
+| `efficient` | 发送端 CPU 紧张 | 每条连接复用缓冲区。协商了批量发送时，HTTP/1.1 服务端通常一次就能写出整帧，少复制一次 |
+| `smooth` | 下载时短连接等待太久 | 在前者基础上，有积压的流按原来一半的目标字节数分批。写入次数增加，可能多用 CPU、降低峰值吞吐 |
+
+使用 `smooth` 时还可设置 `BulkMbps = 80`。这是**每条 WebSocket** 的发送目标速率，单位 Mbit/s，取 0 到 1000000 的整数，默认 0 不设目标。
+
+- 每条连接独立计时，4 条忙碌的连接合计可达 4 倍。系统原有限速仍然生效。
+- 握手、保活和每条流在公平队列中的第一轮都不用等。后续轮次按包含 WireGuard 开销的字节数计时。队列经常清空的流量可能超过目标。目标过低时，大流排队更久，丢包可能增加。
+
+两种优化都要为每条连接保留缓冲区。选择时同时比较满载延迟和吞吐。删除这两项即可恢复默认。
+
 ## 连接优化
 
 以下功能默认都不启用，都在客户端设置：
@@ -323,6 +345,23 @@ Protocols = h3
 
 - WebSocket 会把正在排队的多个包合并成一次写出，所以比 Windows 上逐包发送的 UDP 快得多。没有排队时立即发出，不会为了合并而等待。
 - 各次测量会相差约 1.5 倍。h3 在这项测试中偶尔只有约 7 Mbit/s，原因没有查明。
+
+**WebSocket 发送端**
+
+Linux arm64 单核，Go 1.27.5，5 次的中位数。HTTP/1.1 服务端每次从入队到写出 11 个 1392 字节的包，写入内存，不含 TLS 和网络延迟。
+
+| 模式 | 每 11 个包耗时（ns） | 分配字节数 | 写入次数 |
+|---|---:|---:|---:|
+| `standard` | 2573 | 6809 | 1 |
+| `efficient` | 1828 | 280 | 1 |
+| `smooth` | 2591 | 560 | 2 |
+
+第二条命令可替换模式比较满载延迟。使用 `smooth` 时还可加 `-bulk-mbps 32` 比较控制发送节奏的效果。
+
+```sh
+go test ./httpbind -run '^$' -bench '^BenchmarkH1Batch$' -benchmem -cpu 1 -benchtime 500ms -count 5
+go run ./cmd/bench -via wss -performance smooth -pool 2 -streams 12 -mbps 90 -rtt 60ms -loss 0 -conns 10 -parallel 1 -t 4s
+```
 
 <details>
 <summary>重现这些测试</summary>
