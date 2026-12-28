@@ -26,7 +26,8 @@ type Config struct {
 	Peers          []Peer
 
 	// Client and server.
-	Token string
+	Token              string
+	PerformanceProfile string
 	// Client: pin the server certificate instead of using certificate authorities.
 	CertSHA256 string
 	// Client: how many WebSocket connections to use at once. 0 means 1.
@@ -147,6 +148,11 @@ func (c *Config) set(k, v string) (err error) {
 		}
 	case "token":
 		c.Token = v
+	case "performanceprofile":
+		if v != "standard" && v != "efficient" {
+			return errors.New(`must be "standard" or "efficient"`)
+		}
+		c.PerformanceProfile = v
 	case "certsha256":
 		c.CertSHA256 = v
 	case "connections":

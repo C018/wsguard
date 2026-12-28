@@ -111,6 +111,10 @@ type Options struct {
 	// wss:// endpoint, at most 8, if the server supports it. The default is 1, which
 	// is closest to plain WireGuard. Each entrance has that many. See lane.
 	Connections int
+	// PerformanceProfile selects the WebSocket send policy. The default
+	// ("standard" or "") keeps the usual batching. "efficient" reuses a
+	// batch per writer and combines HTTP/1.1 server writes.
+	PerformanceProfile string
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
 	// moment in each ProbeInterval, to find a faster path for an h2:// or wss://
 	// endpoint. That is the total: all connections in use, of all entrances, take
@@ -381,7 +385,7 @@ func (g *generation) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
 // version, and serves it until it closes. Requests that are neither, or lack the
 // token, get 404 so that the endpoint does not advertise itself.
 func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	accept := acceptor(r)
+	accept := b.acceptor(r)
 	if accept == nil || !b.authorized(r) {
 		http.NotFound(w, r)
 		return
@@ -421,15 +425,16 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(sender)
 		defer cancel()
+		w := ln.writer(b.opts, l)
 		for {
 			var err error
 			select {
 			case <-ctx.Done():
 				return
 			case d := <-ln.control:
-				err = ln.sendQueued(ctx, l, d)
+				err = w.sendQueued(ctx, d)
 			case <-ln.data.ready:
-				err = ln.sendQueued(ctx, l)
+				err = w.sendQueued(ctx)
 			}
 			if err != nil {
 				return
@@ -513,11 +518,32 @@ func isControl(p []byte) bool {
 	return p[0] >= handshakeInitiation && p[0] <= cookieReply || len(p) == keepaliveSize
 }
 
+// A writer belongs to one connection, not to the queue that a replacement
+// may take over. Only its send loop uses the scratch space.
+type writer struct {
+	*sendQueues
+	link
+	batch []datagram
+}
+
+func (q *sendQueues) writer(opts Options, l link) writer {
+	w := writer{sendQueues: q, link: l}
+	if opts.efficient() && l.mode() != modeH3 {
+		w.batch = make([]datagram, 0, sendBatch)
+	}
+	return w
+}
+
+func (o Options) efficient() bool { return o.PerformanceProfile == "efficient" }
+
 // sendQueued sends first, which came from q.control, and whatever else is already
 // queued, except the data that AQM drops. It does not wait for more, so batching
 // costs no latency. To be called without first when q.data is ready.
-func (q *sendQueues) sendQueued(ctx context.Context, l link, first ...datagram) error {
-	batch, size := make([]datagram, 0, sendBatch), 0
+func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
+	batch, size := q.batch, 0
+	if batch == nil {
+		batch = make([]datagram, 0, sendBatch)
+	}
 	add := func(d datagram) {
 		batch = append(batch, d)
 		size += d.n
@@ -538,9 +564,12 @@ func (q *sendQueues) sendQueued(ctx context.Context, l link, first ...datagram) 
 	if len(batch) == 0 {
 		return nil
 	}
-	err := l.send(ctx, batch)
+	err := q.send(ctx, batch)
 	for _, d := range batch {
 		d.free()
+	}
+	if q.batch != nil {
+		clear(batch)
 	}
 	return err
 }

@@ -77,9 +77,10 @@ type wsLink struct {
 	m      mode
 	cancel context.CancelFunc // stops the pinger
 
-	batched bool         // speaks batchProtocol or laneProtocol
-	out     []byte       // used by send only
-	in      bytes.Buffer // used by recv only: rest of the last message
+	fullFrame bool         // HTTP/1.1 server writer holds a whole batch and its frame header
+	batched   bool         // speaks batchProtocol or laneProtocol
+	out       []byte       // used by send only
+	in        bytes.Buffer // used by recv only: rest of the last message
 }
 
 func newWSLink(ws *websocket.Conn, conn *corkedConn, m mode, p *pinging) *wsLink {
@@ -114,7 +115,7 @@ func (l *wsLink) close() {
 
 func (l *wsLink) send(ctx context.Context, batch []datagram) error {
 	defer time.AfterFunc(writeTimeout, l.close).Stop()
-	if len(batch) > 1 {
+	if len(batch) > 1 && !l.fullFrame {
 		l.conn.cork()
 	}
 	if l.batched {
@@ -127,6 +128,9 @@ func (l *wsLink) send(ctx context.Context, batch []datagram) error {
 			if err := l.ws.Write(ctx, websocket.MessageBinary, l.out); err != nil {
 				return err
 			}
+		}
+		if l.fullFrame {
+			return nil
 		}
 		return l.conn.uncork()
 	}
@@ -226,13 +230,15 @@ func (b *Bind) dialH1(ctx context.Context, e *lane) (link, error) {
 	return newClientLink(e, ws, c, modeH1)
 }
 
-func acceptH1(w http.ResponseWriter, r *http.Request) (link, error) {
-	h := &corkedHijacker{ResponseWriter: w}
+func (b *Bind) acceptH1(w http.ResponseWriter, r *http.Request) (link, error) {
+	h := &corkedHijacker{ResponseWriter: w, efficient: b.opts.efficient()}
 	ws, err := websocket.Accept(h, r, &websocket.AcceptOptions{Subprotocols: []string{laneProtocol, batchProtocol}})
 	if err != nil {
 		return nil, err
 	}
-	return newWSLink(ws, &h.conn, modeH1, nil), nil
+	l := newWSLink(ws, &h.conn, modeH1, nil)
+	l.fullFrame = h.efficient && l.batched
+	return l, nil
 }
 
 // corkedTransport and corkedHijacker put a corkedConn below the websocket package,
@@ -256,7 +262,8 @@ func (t corkedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type corkedHijacker struct {
 	http.ResponseWriter
-	conn corkedConn
+	efficient bool
+	conn      corkedConn
 }
 
 func (h *corkedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -265,7 +272,13 @@ func (h *corkedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, err
 	}
 	h.conn.rwc = nc
-	brw.Writer.Reset(&h.conn)
+	// The WebSocket package flushes each frame. With a large enough writer
+	// the header and payload go out together, without copying into the cork.
+	if h.efficient && h.Header().Get("Sec-WebSocket-Protocol") != "" {
+		brw.Writer = bufio.NewWriterSize(&h.conn, maxCorked)
+	} else {
+		brw.Writer.Reset(&h.conn)
+	}
 	return &h.conn, brw, nil
 }
 
@@ -419,7 +432,7 @@ func hostPort(u *url.URL) string {
 }
 
 // acceptor returns the function that accepts r's kind of tunnel, or nil.
-func acceptor(r *http.Request) func(http.ResponseWriter, *http.Request) (link, error) {
+func (b *Bind) acceptor(r *http.Request) func(http.ResponseWriter, *http.Request) (link, error) {
 	connect := r.Method == http.MethodConnect
 	switch {
 	case r.ProtoMajor == 3 || isWebTransport(r):
@@ -431,7 +444,7 @@ func acceptor(r *http.Request) func(http.ResponseWriter, *http.Request) (link, e
 			return acceptH2
 		}
 	case strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
-		return acceptH1
+		return b.acceptH1
 	}
 	return nil
 }

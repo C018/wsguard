@@ -61,9 +61,10 @@ func TestSendOrder(t *testing.T) {
 	handshake := message(148, 0)
 	handshake[0] = 1
 	send(message(96, 0), handshake, message(32, 0))
+	w := lane.writer(b.opts, l)
 	for len(lane.data.ready) > 0 {
 		<-lane.data.ready
-		if err := lane.sendQueued(t.Context(), l); err != nil {
+		if err := w.sendQueued(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}

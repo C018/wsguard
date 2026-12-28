@@ -200,6 +200,7 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 // closes dev.
 func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun.Device, logger *device.Logger, ready func() error) error {
 	opts.Token, opts.Logf = cfg.Token, log.Printf
+	opts.PerformanceProfile = cfg.PerformanceProfile
 	opts.Connections, opts.TryPaths, opts.Redundant = cfg.Connections, cfg.TryPaths, cfg.Redundant
 	if cfg.CertSHA256 != "" {
 		var err error
