@@ -218,12 +218,13 @@ func serveLoopback(ctx context.Context, via string) (server conn.Bind, client fu
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	b := httpbind.New(httpbind.Options{})
+	b := httpbind.New(httpbind.Options{PerformanceProfile: *performance, BulkMbps: *bulkMbps})
 	go func() {
 		httpbind.Serve(ctx, l, pc, srvTLS, b)
 		pc.Close()
 	}()
-	return b, func() conn.Bind { return httpbind.New(httpbind.Options{TLSConfig: cliTLS, Connections: *pool}) },
+	opts := httpbind.Options{TLSConfig: cliTLS, Connections: *pool, PerformanceProfile: *performance, BulkMbps: *bulkMbps}
+	return b, func() conn.Bind { return httpbind.New(opts) },
 		func(uint16) string { return fmt.Sprintf("%s://%s/", via, l.Addr()) }, nil
 }
 

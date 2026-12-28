@@ -26,7 +26,9 @@ type Config struct {
 	Peers          []Peer
 
 	// Client and server.
-	Token string
+	Token              string
+	PerformanceProfile string
+	BulkMbps           int
 	// Client: pin the server certificate instead of using certificate authorities.
 	CertSHA256 string
 	// Client: how many WebSocket connections to use at once. 0 means 1.
@@ -147,6 +149,19 @@ func (c *Config) set(k, v string) (err error) {
 		}
 	case "token":
 		c.Token = v
+	case "performanceprofile":
+		if v == "" {
+			return errors.New("expected standard, efficient or smooth")
+		}
+		if err := CheckPerformance(v, 0); err != nil {
+			return err
+		}
+		c.PerformanceProfile = v
+	case "bulkmbps":
+		c.BulkMbps, err = strconv.Atoi(v)
+		if err == nil {
+			err = checkBulkMbps(c.BulkMbps)
+		}
 	case "certsha256":
 		c.CertSHA256 = v
 	case "connections":
@@ -225,7 +240,33 @@ func (p *Peer) set(k, v string) (err error) {
 	return err
 }
 
+func checkBulkMbps(mbps int) error {
+	if mbps < 0 || mbps > 1000000 {
+		return errors.New("BulkMbps must be from 0 to 1000000 Mbit/s")
+	}
+	return nil
+}
+
+// CheckPerformance is shared by the file parser, the Bind and the benchmark.
+func CheckPerformance(profile string, mbps int) error {
+	switch profile {
+	case "", "standard", "efficient", "smooth":
+	default:
+		return errors.New(`PerformanceProfile must be "standard", "efficient" or "smooth"`)
+	}
+	if err := checkBulkMbps(mbps); err != nil {
+		return err
+	}
+	if mbps != 0 && profile != "smooth" {
+		return errors.New("BulkMbps requires PerformanceProfile = smooth")
+	}
+	return nil
+}
+
 func (c *Config) validate() error {
+	if err := CheckPerformance(c.PerformanceProfile, c.BulkMbps); err != nil {
+		return err
+	}
 	if c.PrivateKey == "" {
 		return errors.New("[Interface] PrivateKey is required")
 	}

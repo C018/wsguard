@@ -159,6 +159,28 @@ wsguard adds these keys, all in `[Interface]`:
 - Do not go below 1328, or some games lose many packets. Steam's network library, for example, sends UDP packets of up to 1328 bytes, and may forbid fragmenting them.
 - With only h2 and wss, 1500 is fine. With h3, a higher value is not advisable: packets that do not fit in one datagram are sent in two parts, and so get lost more often. On paths with an MTU below 1500, that also happens with the default. Packets above 2500 cannot be sent.
 
+### Sending over WebSocket
+
+Set `PerformanceProfile` in the sender's `[Interface]` section, for example on the server for downloads. The other end needs no change. This works over HTTP/1.1 and HTTP/2 on Linux and Windows. HTTP/3 is unchanged.
+
+```ini
+[Interface]
+PerformanceProfile = efficient
+```
+
+| Profile | When to try it | What changes |
+|---|---|---|
+| `standard` (default) | Start here for ordinary traffic | Usual batching and fair queueing |
+| `efficient` | The sender is short of CPU | Reuses a buffer per connection. With batching, the HTTP/1.1 server fits a normal frame in one write without a second buffer copy. |
+| `smooth` | Short connections wait behind downloads | Also ends a batch of backlogged traffic at half the usual byte target. More writes can cost CPU and peak throughput. |
+
+With `smooth`, an optional `BulkMbps = 80` sets a pacing target **per WebSocket** in the sending direction (integer Mbit/s, 0–1000000, default 0 for no target).
+
+- Each connection has its own clock. Four busy connections can use four times that rate. Existing socket limits still apply.
+- Handshakes, keepalives and each flow's first turn in the fair queue go ahead. Later turns count bytes including WireGuard overhead. Traffic that keeps draining its queue can exceed the target. Setting it too low can increase queueing and drops for bulk flows.
+
+Both options keep a buffer per connection. Compare delay under load as well as throughput. Remove both keys to restore the default.
+
 ## Tuning the connection
 
 All of these are off by default, and set on the client:
@@ -323,6 +345,23 @@ All of this was measured with the current version, and shows medians. TCP is emu
 
 - WebSocket writes several queued packets at once, which makes it much faster than UDP on Windows, where each packet is sent by itself. When nothing is queued, a packet leaves at once, and never waits for others.
 - Runs differ by a factor of about 1.5. In this test, h3 occasionally reaches only about 7 Mbit/s, for an unknown reason.
+
+**WebSocket sender**
+
+One Linux arm64 vCPU, Go 1.27.5. Median of five runs, 11 queued packets of 1392 bytes each. This measures the HTTP/1.1 server up to an in-memory writer, without TLS or network delay.
+
+| Profile | ns per 11 packets | Bytes allocated | Writes |
+|---|---:|---:|---:|
+| `standard` | 2573 | 6809 | 1 |
+| `efficient` | 1828 | 280 | 1 |
+| `smooth` | 2591 | 560 | 2 |
+
+To compare delay under load, run the second command with each profile. Add `-bulk-mbps 32` to try pacing with `smooth`.
+
+```sh
+go test ./httpbind -run '^$' -bench '^BenchmarkH1Batch$' -benchmem -cpu 1 -benchtime 500ms -count 5
+go run ./cmd/bench -via wss -performance smooth -pool 2 -streams 12 -mbps 90 -rtt 60ms -loss 0 -conns 10 -parallel 1 -t 4s
+```
 
 <details>
 <summary>Repeating these measurements</summary>

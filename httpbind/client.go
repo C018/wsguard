@@ -97,7 +97,9 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 		// WireGuard limits how fast they may follow each other.
 		e.discardControl()
 	}
-	if err := e.takeOver(cur); err != nil {
+	w := e.writer(b.opts, cur)
+	defer w.stop()
+	if err := e.takeOver(cur, &w); err != nil {
 		return h3Down
 	}
 	if e.first {
@@ -116,14 +118,16 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 			time.AfterFunc(retireDelay, cur.cancel)
 			cur, better, h3Down = s, b.findPath(g, e, s), false
 			e.best = s.addr
-			err = e.takeOver(cur)
+			w.stop()
+			w = e.writer(b.opts, cur)
+			err = e.takeOver(cur, &w)
 			if e.first {
 				b.setSession(g, e.entrance, cur)
 			}
 		case d := <-e.control:
-			err = e.sendQueued(cur.ctx, cur, d)
+			err = w.sendQueued(cur.ctx, d)
 		case <-e.data.ready:
-			err = e.sendQueued(cur.ctx, cur)
+			err = w.sendQueued(cur.ctx)
 		}
 		if err != nil {
 			return h3Down
@@ -133,11 +137,11 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 
 // takeOver makes the server use s for this lane. Without an ID, WireGuard's own
 // messages do that.
-func (e *lane) takeOver(s *session) error {
+func (e *lane) takeOver(s *session, w *writer) error {
 	if e.id == "" {
 		return nil
 	}
-	return e.sendQueued(s.ctx, s, copyDatagram(nil))
+	return w.sendQueued(s.ctx, copyDatagram(nil))
 }
 
 func (e *lane) discardControl() {

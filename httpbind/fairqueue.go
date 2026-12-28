@@ -139,16 +139,32 @@ func (q *fairQueue) overflow() {
 }
 
 // pop appends queued datagrams to batch, which has size bytes, until that is full.
-func (q *fairQueue) pop(batch []datagram, size int, now time.Time) []datagram {
+func (q *fairQueue) pop(batch []datagram, size int, now time.Time, p *pacer) []datagram {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	hold := p != nil && now.Before(p.next)
+	bulk := 0
 	for len(batch) < sendBatch && size < sendBatchBytes {
-		d, ok := q.next(now)
+		d, ok := q.next(now, hold)
 		if !ok {
-			return batch
+			break
 		}
 		batch = append(batch, d)
 		size += d.n
+		// next leaves the chosen flow at the head of its list.
+		if p != nil && q.fresh.head == nil {
+			bulk += d.n
+			if size >= sendBatchBytes/2 {
+				break
+			}
+		}
+	}
+	if p != nil && p.mbps > 0 {
+		p.advance(now, bulk)
+		if q.n > 0 && q.fresh.head == nil && now.Before(p.next) {
+			p.schedule(q)
+			return batch
+		}
 	}
 	if q.n > 0 {
 		q.signal()
@@ -156,10 +172,10 @@ func (q *fairQueue) pop(batch []datagram, size int, now time.Time) []datagram {
 	return batch
 }
 
-func (q *fairQueue) next(now time.Time) (datagram, bool) {
+func (q *fairQueue) next(now time.Time, freshOnly bool) (datagram, bool) {
 	for {
 		list := &q.fresh
-		if list.head == nil {
+		if list.head == nil && !freshOnly {
 			list = &q.old
 		}
 		f := list.head

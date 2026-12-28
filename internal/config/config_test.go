@@ -49,21 +49,44 @@ PersistentKeepalive = 25
 func TestParseErrors(t *testing.T) {
 	base := "[Interface]\nPrivateKey=" + k + "\nAddress=10.0.0.1/24\n"
 	for in, want := range map[string]string{
-		"":                              "PrivateKey is required",
-		"[Interface]\nPrivateKey=short": "line 2",
-		base + "Listen=:443":            "Cert and Key",
-		base + "Protocols=h2,h1":        "h2, h3",
-		base + "Connections=9":          "from 1 to 8",
-		base + "TryPaths=8":             "from 9 to 32",
-		base + "TryPaths=33":            "from 9 to 32",
-		base + "Redundant=1":            `"yes" or "no"`,
-		base + "MPTCP=on":               `"yes" or "no"`,
-		base + "Bogus=1":                "unknown key",
-		base + "[Peer]\nAllowedIPs=x":   "line 5",
-		base + "[Peer]":                 "PublicKey is required",
+		"":                               "PrivateKey is required",
+		"[Interface]\nPrivateKey=short":  "line 2",
+		base + "Listen=:443":             "Cert and Key",
+		base + "Protocols=h2,h1":         "h2, h3",
+		base + "Connections=9":           "from 1 to 8",
+		base + "TryPaths=8":              "from 9 to 32",
+		base + "TryPaths=33":             "from 9 to 32",
+		base + "Redundant=1":             `"yes" or "no"`,
+		base + "MPTCP=on":                `"yes" or "no"`,
+		base + "PerformanceProfile=fast": "efficient",
+		base + "PerformanceProfile=":     "standard",
+		base + "BulkMbps=-1":             "Mbit/s",
+		base + "BulkMbps=1000001":        "Mbit/s",
+		base + "PerformanceProfile=efficient\nBulkMbps=10": "requires",
+		base + "Bogus=1":              "unknown key",
+		base + "[Peer]\nAllowedIPs=x": "line 5",
+		base + "[Peer]":               "PublicKey is required",
 	} {
 		if _, err := Parse(strings.NewReader(in)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", in, err, want)
 		}
+	}
+}
+
+func TestPerformanceProfile(t *testing.T) {
+	const base = "[Interface]\nPrivateKey=" + k + "\nAddress=10.0.0.1/24\n"
+	for _, profile := range []string{"", "standard", "efficient", "smooth"} {
+		in := base
+		if profile != "" {
+			in += "PerformanceProfile = " + profile
+		}
+		c, err := Parse(strings.NewReader(in))
+		if err != nil || c.PerformanceProfile != profile || c.BulkMbps != 0 {
+			t.Errorf("%q: %v", profile, err)
+		}
+	}
+	c, err := Parse(strings.NewReader(base + "BulkMbps = 80\nPerformanceProfile = smooth"))
+	if err != nil || c.BulkMbps != 80 {
+		t.Errorf("rate before profile: %v", err)
 	}
 }

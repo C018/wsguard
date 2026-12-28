@@ -34,6 +34,11 @@ func setupRouters(t *testing.T, o httpbind.Options, schemes []string, routers ..
 	}
 	o.DialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, _ := net.SplitHostPort(addr)
+		// All the test routers share one address. When a replacement tries
+		// that address first, let dialTarget retry with the entrance name.
+		if host == "127.0.0.1" {
+			return nil, fmt.Errorf("test router needs a name")
+		}
 		return routers[host[0]-'a'].dial(ctx, network, "127.0.0.1:"+port)
 	}
 	o.Resolve = func(context.Context, string) ([]netip.Addr, error) {
@@ -170,7 +175,12 @@ func TestEntrancesFindPaths(t *testing.T) {
 				r.paths = append(r.paths, fast[len(fast)-1])
 				routers = append(routers, r)
 			}
-			e, all := setupRouters(t, httpbind.Options{Connections: tc.lanes, TryPaths: 1, ProbeInterval: 500 * time.Millisecond}, []string{tc.scheme}, routers...)
+			opts := httpbind.Options{Connections: tc.lanes, TryPaths: 1, ProbeInterval: 500 * time.Millisecond}
+			if tc.lanes > 1 {
+				opts.PerformanceProfile = "smooth"
+				opts.BulkMbps = 80
+			}
+			e, all := setupRouters(t, opts, []string{tc.scheme}, routers...)
 			start := time.Now()
 			stop := e.ping(t)
 			before := handshake(t, e.Pair)

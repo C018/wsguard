@@ -50,6 +50,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/flow"
 	"golang.zx2c4.com/wireguard/conn"
 )
@@ -111,6 +112,14 @@ type Options struct {
 	// wss:// endpoint, at most 8, if the server supports it. The default is 1, which
 	// is closest to plain WireGuard. Each entrance has that many. See lane.
 	Connections int
+	// PerformanceProfile selects the WebSocket send policy. The default
+	// ("standard" or "") keeps the usual batching. "efficient" reuses a
+	// batch per writer and combines HTTP/1.1 server writes. "smooth" also
+	// sends shorter batches when a flow has more than a round's worth.
+	PerformanceProfile string
+	// BulkMbps is an optional pacing target per WebSocket, in Mbit/s, for
+	// backlogged flows in the smooth profile. Zero leaves the rate alone.
+	BulkMbps int
 	// TryPaths is how many more connections, from 9 to 32, a client opens for a
 	// moment in each ProbeInterval, to find a faster path for an h2:// or wss://
 	// endpoint. That is the total: all connections in use, of all entrances, take
@@ -243,6 +252,9 @@ func New(opts Options) *Bind {
 
 // Open implements conn.Bind. There is no port to listen on, so port is echoed.
 func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	if err := config.CheckPerformance(b.opts.PerformanceProfile, b.opts.BulkMbps); err != nil {
+		return nil, 0, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.gen != nil {
@@ -381,7 +393,7 @@ func (g *generation) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
 // version, and serves it until it closes. Requests that are neither, or lack the
 // token, get 404 so that the endpoint does not advertise itself.
 func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	accept := acceptor(r)
+	accept := b.acceptor(r)
 	if accept == nil || !b.authorized(r) {
 		http.NotFound(w, r)
 		return
@@ -421,15 +433,17 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(sender)
 		defer cancel()
+		w := ln.writer(b.opts, l)
+		defer w.stop()
 		for {
 			var err error
 			select {
 			case <-ctx.Done():
 				return
 			case d := <-ln.control:
-				err = ln.sendQueued(ctx, l, d)
+				err = w.sendQueued(ctx, d)
 			case <-ln.data.ready:
-				err = ln.sendQueued(ctx, l)
+				err = w.sendQueued(ctx)
 			}
 			if err != nil {
 				return
@@ -513,11 +527,38 @@ func isControl(p []byte) bool {
 	return p[0] >= handshakeInitiation && p[0] <= cookieReply || len(p) == keepaliveSize
 }
 
+// A writer belongs to one connection, not to the queue that a replacement
+// may take over. Only its send loop uses the scratch space.
+type writer struct {
+	*sendQueues
+	link
+	batch []datagram
+	pace  *pacer
+}
+
+func (q *sendQueues) writer(opts Options, l link) writer {
+	w := writer{sendQueues: q, link: l}
+	if opts.efficient() && l.mode() != modeH3 {
+		w.batch = make([]datagram, 0, sendBatch)
+		if opts.PerformanceProfile == "smooth" {
+			w.pace = &pacer{mbps: opts.BulkMbps}
+		}
+	}
+	return w
+}
+
+func (o Options) efficient() bool {
+	return o.PerformanceProfile == "efficient" || o.PerformanceProfile == "smooth"
+}
+
 // sendQueued sends first, which came from q.control, and whatever else is already
 // queued, except the data that AQM drops. It does not wait for more, so batching
 // costs no latency. To be called without first when q.data is ready.
-func (q *sendQueues) sendQueued(ctx context.Context, l link, first ...datagram) error {
-	batch, size := make([]datagram, 0, sendBatch), 0
+func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
+	batch, size := q.batch, 0
+	if batch == nil {
+		batch = make([]datagram, 0, sendBatch)
+	}
 	add := func(d datagram) {
 		batch = append(batch, d)
 		size += d.n
@@ -534,13 +575,16 @@ func (q *sendQueues) sendQueued(ctx context.Context, l link, first ...datagram) 
 		}
 	}
 	// If there is more data than fits, this makes q.data ready again.
-	batch = q.data.pop(batch, size, time.Now())
+	batch = q.data.pop(batch, size, time.Now(), q.pace)
 	if len(batch) == 0 {
 		return nil
 	}
-	err := l.send(ctx, batch)
+	err := q.send(ctx, batch)
 	for _, d := range batch {
 		d.free()
+	}
+	if q.batch != nil {
+		clear(batch)
 	}
 	return err
 }
@@ -704,6 +748,9 @@ func (e *entrance) connect(b *Bind, g *generation) {
 	if (n > 1 || b.opts.TryPaths > 0) && e.mode != modeH2 && e.mode != modeH1 {
 		b.opts.Logf("%s: ignoring Connections and TryPaths, which need h2:// or wss://", e.label)
 		n = 1
+	}
+	if b.opts.efficient() && e.mode == modeH3 {
+		b.opts.Logf("%s: ignoring PerformanceProfile, which applies only to WebSocket", e.label)
 	}
 	client := rand.Text()
 	for i := range n {
