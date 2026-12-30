@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/K4NAgod/wsguard/httpbind"
 	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/selfcert"
 )
@@ -376,17 +377,27 @@ func (e *editor) eachEndpoint(f func(*url.URL)) int {
 	change := func(c confFile, header int, key string) confFile {
 		urls := strings.Split(c.get(header, key), ",")
 		for i, s := range urls {
-			u, err := url.Parse(strings.TrimSpace(s))
-			if err != nil || u.Host == "" {
+			u, host, err := httpbind.ParseEntrance(s)
+			if err != nil {
 				return c
 			}
 			f(u)
 			urls[i] = u.String()
+			if host != u.Hostname() {
+				urls[i] += " " + host
+			}
 		}
 		return c.set(header, key, strings.Join(urls, ", "))
 	}
 	e.c = change(e.c, e.c.iface(), clientEndpoint)
 	return e.eachClient(func(c confFile) confFile { return change(c, c.peers()[0], "Endpoint") })
+}
+
+// firstHost returns the host in the first URL of a valid endpoint.
+func firstHost(endpoint string) string {
+	first, _, _ := strings.Cut(endpoint, ",")
+	u, _, _ := httpbind.ParseEntrance(first)
+	return u.Hostname()
 }
 
 // clients returns the files in the directory of peers of this server.
@@ -415,8 +426,7 @@ func (e *editor) changeCertificate() {
 	if e.err != nil {
 		return
 	}
-	u, _ := url.Parse(endpoint)
-	cert, key, pin := e.certificate(u.Hostname())
+	cert, key, pin := e.certificate(firstHost(endpoint))
 	if e.err != nil {
 		return
 	}
@@ -513,8 +523,7 @@ func (e *editor) pin(endpoint string) string {
 		}
 		return filepath.Join(e.dir, p)
 	}
-	u, _ := url.Parse(endpoint)
-	pin, err := pinFor(abs(e.cfg.Cert), abs(e.cfg.Key), u.Hostname())
+	pin, err := pinFor(abs(e.cfg.Cert), abs(e.cfg.Key), firstHost(endpoint))
 	if err != nil {
 		e.err = err
 	}

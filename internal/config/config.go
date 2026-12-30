@@ -29,7 +29,7 @@ type Config struct {
 	Token              string
 	PerformanceProfile string
 	BulkMbps           int
-	// Client: pin the server certificate instead of using certificate authorities.
+	// Client: the hash of a certificate that the server may have, see selfcert.
 	CertSHA256 string
 	// Client: how many WebSocket connections to use at once. 0 means 1.
 	Connections int
@@ -59,7 +59,7 @@ type Peer struct {
 	PublicKey    string
 	PresharedKey string
 	AllowedIPs   []netip.Prefix
-	Endpoint     string // one or more URLs of the same server, separated by commas
+	Endpoint     string // one or more entrances of the same server, separated by commas
 	Keepalive    int
 }
 

@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -336,13 +335,13 @@ func resolveEndpoints(ctx context.Context, cfg *config.Config, resolve func(cont
 			continue
 		}
 		for s := range strings.SplitSeq(p.Endpoint, ",") {
-			u, err := url.Parse(strings.TrimSpace(s))
+			_, host, err := httpbind.ParseEntrance(s)
 			if err != nil {
 				continue // IpcSet reports it
 			}
-			addrs, err := resolve(ctx, u.Hostname())
+			addrs, err := resolve(ctx, host)
 			if err != nil {
-				log.Printf("warning: resolve %s: %v", u.Hostname(), err)
+				log.Printf("warning: resolve %s: %v", host, err)
 			}
 			out = append(out, addrs...)
 		}

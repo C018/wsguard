@@ -219,7 +219,12 @@ var errNoH2WebSocket = errors.New("no WebSocket over HTTP/2")
 func (b *Bind) dialH1(ctx context.Context, e *lane) (link, error) {
 	u := e.url
 	tr := &http.Transport{
-		DialContext:     b.opts.DialTCP,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if e.host != u.Hostname() { // otherwise addr has it, as DNS needs it
+				addr = e.hostPort()
+			}
+			return b.opts.DialTCP(ctx, network, addr)
+		},
 		TLSClientConfig: b.clientTLS(u, "http/1.1"),
 	}
 	c := &corkedConn{}
@@ -293,7 +298,7 @@ func (b *Bind) dialH2(ctx context.Context, e *lane) (link, error) {
 	hu := *e.url
 	hu.Scheme = "https"
 	c := &corkedConn{}
-	ws, _, err := websocket.Dial(ctx, hu.String(), b.dialOptions(e, corkedTransport{h2Upgrader{b}, c}))
+	ws, _, err := websocket.Dial(ctx, hu.String(), b.dialOptions(e, corkedTransport{h2Upgrader{b, e}, c}))
 	if err != nil {
 		return nil, err
 	}
@@ -302,11 +307,14 @@ func (b *Bind) dialH2(ctx context.Context, e *lane) (link, error) {
 
 // h2Upgrader answers an HTTP/1.1 WebSocket upgrade request by opening an extended
 // CONNECT stream on a new HTTP/2 connection.
-type h2Upgrader struct{ b *Bind }
+type h2Upgrader struct {
+	b *Bind
+	e *lane
+}
 
 func (h h2Upgrader) RoundTrip(r *http.Request) (_ *http.Response, err error) {
 	cfg := h.b.clientTLS(r.URL, http2.NextProtoTLS, "http/1.1")
-	raw, err := h.b.opts.DialTCP(r.Context(), "tcp", hostPort(r.URL))
+	raw, err := h.b.opts.DialTCP(r.Context(), "tcp", h.e.hostPort())
 	if err != nil {
 		return nil, err
 	}
@@ -424,12 +432,13 @@ func (b *Bind) clientTLS(u *url.URL, alpn ...string) *tls.Config {
 	return cfg
 }
 
-func hostPort(u *url.URL) string {
-	port := u.Port()
+// hostPort returns what a client connects to.
+func (e *entrance) hostPort() string {
+	port := e.url.Port()
 	if port == "" {
 		port = "443"
 	}
-	return net.JoinHostPort(u.Hostname(), port)
+	return net.JoinHostPort(e.host, port)
 }
 
 // acceptor returns the function that accepts r's kind of tunnel, or nil.

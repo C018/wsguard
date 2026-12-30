@@ -150,7 +150,7 @@ wsguard up conf/server.conf
 | 客户端 | 作用 |
 |---|---|
 | `Token = …` | 与服务端相同 |
-| `CertSHA256 = …` | 服务端用自签名证书时填写，由 `wsguard gencert` 给出 |
+| `CertSHA256 = …` | 服务端用自签名证书时填写，由 `wsguard gencert` 给出。可以和 CDN 混用，见[多个入口](#多个入口) |
 | `Redundant` `Connections` `TryPaths` `MPTCP` | 见[连接优化](#连接优化) |
 | `DirectUDPPorts = 53, 27000-27100` | 见[全局代理](#全局代理) |
 
@@ -188,6 +188,7 @@ PerformanceProfile = efficient
 | 想要的效果 | 设置 | 前提 |
 |---|---|---|
 | 总是用最快的入口，失效时自动切换 | `Endpoint` 填多个地址 | 服务端有多个入口 |
+| 经过指定的 IP 或优选域名连接 | 写在 `Endpoint` 的网址后面 | 无 |
 | 游戏、语音不受丢包和入口故障影响 | `Redundant = yes` | 有多个入口 |
 | 线路丢包时，多线程下载更快 | `Connections = 4` | 端点是 `h2://` 或 `wss://` |
 | 避开拥堵或绕路的运营商线路 | `TryPaths = 9` | 端点是 `h2://` 或 `wss://` |
@@ -212,7 +213,22 @@ Endpoint = wss://a.example.com/tunnel, wss://b.example.com/tunnel, h3://c.exampl
 
 - 延迟是到服务端的整段往返，每 2 分钟比较一次，快 10% 以上且快 2 ms 以上才换。隧道流量超过约 2 Mbit/s 时不比较。
 - 正在用的入口断开时立即切换；没有断开但不再应答时，约 4 秒后切换。隧道内的连接不会断。
-- 所有地址必须通向同一个 wsguard 进程，并共用 `Token` 和 `CertSHA256`。所以自签名证书的直连入口不能和 CDN 入口混用，除非直连也用正式证书。
+- 所有地址必须通向同一个 wsguard 进程，并共用 `Token`。
+- 自签名证书的直连入口可以和 CDN 入口混用。证书与 `CertSHA256` 相符就接受，不看域名；不相符时，网址是域名的入口还接受该域名的正式证书，网址是 IP 的入口一律拒绝。
+
+### 指定 IP 或优选域名
+
+网址后面空一格，可以写要连接的 IP，或者另一个域名，不需要改系统的 hosts：
+
+```ini
+Endpoint = h3://203.0.113.5/tunnel, wss://cdn.example.com/tunnel 192.0.2.1, wss://cdn.example.com/tunnel fast.example.net
+```
+
+- 它只决定连到哪里。SNI、Host、证书校验和端口仍取自网址。
+- 每个入口单独指定，所以同一个网址可以配不同的 IP，作为几个入口填写。
+- 连不上时不会改用网址中域名的 IP。需要后备时，再加一个不指定的入口。
+- `TryPaths` 只在指定的 IP 上，或者指定的域名解析出的所有 IP 之间挑选。
+- CDN 不一定在每个 IP 上都接受你的域名，例如 Cloudflare 会返回 403（错误 1034）。
 
 ### 冗余发送：Redundant
 

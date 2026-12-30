@@ -150,7 +150,7 @@ wsguard adds these keys, all in `[Interface]`:
 | Client | Effect |
 |---|---|
 | `Token = …` | Same as on the server |
-| `CertSHA256 = …` | For a server with a self-signed certificate; printed by `wsguard gencert` |
+| `CertSHA256 = …` | For a server with a self-signed certificate; printed by `wsguard gencert`. Can be combined with a CDN, see [Several entrances](#several-entrances) |
 | `Redundant` `Connections` `TryPaths` `MPTCP` | See [Tuning the connection](#tuning-the-connection) |
 | `DirectUDPPorts = 53, 27000-27100` | See [Full tunnel](#full-tunnel) |
 
@@ -188,6 +188,7 @@ All of these are off by default, and set on the client:
 | Goal | Setting | Requires |
 |---|---|---|
 | Always use the fastest entrance, and switch when it fails | Several addresses in `Endpoint` | A server with several entrances |
+| Connect by a certain IP address or another name | Put it after the URL in `Endpoint` | Nothing |
 | Keep games and calls free of lost packets and failing entrances | `Redundant = yes` | Several entrances |
 | Faster parallel downloads when packets are lost | `Connections = 4` | An `h2://` or `wss://` endpoint |
 | Avoid paths that are congested or take a detour | `TryPaths = 9` | An `h2://` or `wss://` endpoint |
@@ -212,7 +213,22 @@ The client connects to all entrances, uses the one with the lowest delay, and ke
 
 - The delay is the whole round trip to the server. It is compared every 2 minutes, and another entrance must be faster by 10 % and by 2 ms. Nothing is compared while the tunnel carries more than about 2 Mbit/s.
 - When the entrance in use disconnects, the client switches at once. When it stays connected but stops answering, that takes about 4 seconds. Connections inside the tunnel stay up.
-- All addresses must lead to the same wsguard process, and share `Token` and `CertSHA256`. So a direct entrance with a self-signed certificate cannot be combined with a CDN, unless it gets a regular certificate too.
+- All addresses must lead to the same wsguard process, and share `Token`.
+- A direct entrance with a self-signed certificate can be combined with a CDN. A certificate that matches `CertSHA256` is accepted, whatever name it is for. Any other is refused if the URL has an IP address. If it has a name, a regular certificate for that name is accepted too.
+
+### A certain address, or another name
+
+After the URL and a space, you can put the IP address to connect to, or another name. There is no need to change the hosts file of the system:
+
+```ini
+Endpoint = h3://203.0.113.5/tunnel, wss://cdn.example.com/tunnel 192.0.2.1, wss://cdn.example.com/tunnel fast.example.net
+```
+
+- This only decides where the connection goes. The SNI, the Host header, the name in the certificate and the port are still those of the URL.
+- It applies to one entrance. So the same URL can be listed several times, with different addresses.
+- When this fails, the client does not try the addresses of the URL's own name. To have those as a fallback, add an entrance without an address.
+- `TryPaths` only uses the given address, or all addresses of the given name.
+- A CDN may not accept your domain on each of its addresses. Cloudflare, for example, answers with 403 then (error 1034).
 
 ### Redundant sending: Redundant
 

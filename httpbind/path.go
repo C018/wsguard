@@ -86,7 +86,7 @@ func (b *Bind) comparePaths(g *generation, e *lane, cur *session) (best *session
 	found := make(chan *session, b.opts.TryPaths)
 	ctx, cancel := context.WithTimeout(cur.ctx, dialTimeout)
 	defer cancel()
-	addrs := b.addresses(ctx, e.url.Hostname())
+	addrs := b.addresses(ctx, e.host)
 	var wg sync.WaitGroup
 	for range b.opts.TryPaths {
 		t := &target{}

@@ -28,6 +28,7 @@ type server struct {
 	tls  *tls.Config
 	port int
 	stop func()
+	host atomic.Value // that the last request was for
 }
 
 func newServer(t *testing.T, cfg *tls.Config, opts httpbind.Options) *server {
@@ -61,7 +62,10 @@ func (s *server) start() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := httpbind.Serve(ctx, ln, pc, s.tls, s.bind); err != nil {
+		if err := httpbind.Serve(ctx, ln, pc, s.tls, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.host.Store(r.Host)
+			s.bind.ServeHTTP(w, r)
+		})); err != nil {
 			s.t.Error(err)
 		}
 	}()
@@ -419,7 +423,7 @@ func TestUnauthorized(t *testing.T) {
 
 func TestParseEndpoint(t *testing.T) {
 	b := httpbind.New(httpbind.Options{})
-	for _, s := range []string{"https://h/x", "h3://h", "h2://[2001:db8::1]:8443/", "wss://example.com:8443/x?y=1"} {
+	for _, s := range []string{"https://h/x", "h3://h", "h2://[2001:db8::1]:8443/", "wss://example.com:8443/x?y=1", "wss://h/x 192.0.2.1", "h3://h 2001:db8::1", "h2://h:8443  cdn.example.com"} {
 		if _, err := b.ParseEndpoint("https://first/, " + s); err != nil {
 			t.Error(err)
 		}
@@ -431,10 +435,73 @@ func TestParseEndpoint(t *testing.T) {
 			t.Errorf("round trip: got %q want %q", ep.DstToString(), s)
 		}
 	}
-	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443", "", "https://h, 1.2.3.4:51820", "https://h,"} {
+	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443", "", "https://h, 1.2.3.4:51820", "https://h,", "wss://h/x 192.0.2.1:443", "wss://h/x [2001:db8::1]", "wss://h/x https://i/", "wss://h/x i j"} {
 		if _, err := b.ParseEndpoint(s); err == nil {
 			t.Errorf("%q accepted", s)
 		}
+	}
+}
+
+// What follows the URL is where the client connects to, and nothing else. The URL's
+// host has no address here, but is the name for TLS and HTTP.
+func TestOtherHost(t *testing.T) {
+	for scheme, mode := range modes {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			srvTLS, cliTLS, err := selfcert.ForTest("unused.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			names, dialed := map[string]int{}, map[string]int{}
+			count := func(m map[string]int, s string) {
+				mu.Lock()
+				defer mu.Unlock()
+				m[s]++
+			}
+			cert := srvTLS.Certificates[0]
+			srv := newServer(t, &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				count(names, h.ServerName)
+				return &cert, nil
+			}}, httpbind.Options{})
+			log := &eventLog{t: t}
+			o := httpbind.Options{TLSConfig: cliTLS, Logf: log.Logf, ProbeInterval: 500 * time.Millisecond}
+			o.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
+				if host != "boost.test" {
+					t.Errorf("looked up %s", host)
+				}
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, nil
+			}
+			o.DialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, _ := net.SplitHostPort(addr)
+				count(dialed, host)
+				return new(net.Dialer).DialContext(ctx, network, "127.0.0.1:"+port)
+			}
+			if scheme == "wss" || scheme == "h2" {
+				o.TryPaths = 10
+			}
+			p, err := wgtest.NewPair(srv.bind, httpbind.New(o), fmt.Sprintf("%s://cdn.test:%d/ boost.test", scheme, srv.port), httpbind.MTU)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			p.Client.DialTCP(t.Context(), netip.AddrPortFrom(wgtest.ServerIP, 7)) // nobody listens
+			log.wait("boost.test: connected via "+mode, 5*time.Second)
+			if h := srv.host.Load(); h != fmt.Sprintf("cdn.test:%d", srv.port) {
+				t.Errorf("request for %v", h)
+			}
+			if o.TryPaths > 0 {
+				log.wait("path: ", 20*time.Second)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(names) != 1 || names["cdn.test"] == 0 {
+				t.Errorf("TLS names: %v", names)
+			}
+			if o.TryPaths > 0 && (len(dialed) != 3 || dialed["boost.test"] != 1 || dialed["127.0.0.1"] < 5 || dialed["127.0.0.2"] < 5) {
+				t.Errorf("dialed %v", dialed)
+			}
+		})
 	}
 }
 

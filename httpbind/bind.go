@@ -13,7 +13,8 @@
 // endpoints force a mode. wss:// skips the HTTP/2 attempt.
 //
 // An endpoint can list several URLs of one server. The client is connected to all of
-// them, and uses the one that answers fastest, see entrance.
+// them, and uses the one that answers fastest, see entrance. Each URL can have the
+// host to connect to after it, see ParseEntrance.
 //
 // Five properties shape the code:
 //
@@ -286,23 +287,40 @@ func (b *Bind) current() *generation {
 	return b.gen
 }
 
-// ParseEndpoint implements conn.Bind. s has one or more URLs, separated by commas.
+// ParseEntrance parses a part of an endpoint: a URL, and optionally, after a space, the
+// host to connect to, which is a name or an IP address. The URL's host is the default.
+// It still is the name in the TLS handshake and in the request if they differ. So the
+// client can choose by which address it reaches a CDN, for example.
+func ParseEntrance(s string) (u *url.URL, host string, err error) {
+	s, host, other := strings.Cut(strings.TrimSpace(s), " ")
+	if u, err = url.Parse(s); err != nil {
+		return nil, "", err
+	}
+	if _, ok := schemes[u.Scheme]; !ok || u.Hostname() == "" {
+		return nil, "", errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL")
+	}
+	if !other {
+		return u, u.Hostname(), nil
+	}
+	host = strings.TrimSpace(host)
+	if _, err := netip.ParseAddr(host); err != nil && strings.ContainsAny(host, " \t:/@[]") {
+		return nil, "", fmt.Errorf("httpbind: %q after the URL is not a host name or IP address", host)
+	}
+	return u, host, nil
+}
+
+// ParseEndpoint implements conn.Bind. s has one or more entrances, separated by commas.
 func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	e := &endpoint{name: s, joined: make(chan struct{}, 1), search: make(chan struct{}, 1)}
 	for _, s := range strings.Split(s, ",") {
-		s = strings.TrimSpace(s)
-		u, err := url.Parse(s)
+		u, host, err := ParseEntrance(s)
 		if err != nil {
 			return nil, err
-		}
-		m, ok := schemes[u.Scheme]
-		if !ok || u.Hostname() == "" {
-			return nil, errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL")
 		}
 		if u.Path == "" {
 			u.Path = "/"
 		}
-		e.entrances = append(e.entrances, &entrance{endpoint: e, label: s, url: u, mode: m})
+		e.entrances = append(e.entrances, &entrance{endpoint: e, label: strings.TrimSpace(s), url: u, host: host, mode: schemes[u.Scheme]})
 	}
 	e.active = e.entrances[0]
 	if b.opts.Redundant && len(e.entrances) > 1 {
@@ -644,6 +662,7 @@ type entrance struct {
 	*endpoint
 	label string // client side: for log messages
 	url   *url.URL
+	host  string // client side: what to connect to, see ParseEntrance
 	mode  mode
 
 	redundantID string // client side: only with Options.Redundant

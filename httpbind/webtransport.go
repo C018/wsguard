@@ -185,7 +185,7 @@ func (l *wtLink) join(p []byte) []byte {
 
 func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
 	u := e.url
-	host, port, err := net.SplitHostPort(hostPort(u))
+	host, port, err := net.SplitHostPort(e.hostPort())
 	if err != nil {
 		return nil, err
 	}
