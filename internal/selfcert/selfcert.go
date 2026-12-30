@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"strings"
@@ -63,23 +64,35 @@ func Pin(der []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// PinnedConfig returns a client configuration that accepts exactly the server
-// certificate with the given hash, instead of consulting certificate authorities.
+// PinnedConfig returns a client configuration that accepts the server certificate with
+// the given hash, whatever name it is for. Where the client connects by a name rather
+// than an IP address, it also accepts what it would without a pin: a certificate for
+// that name from a known authority. So a server with a self-signed certificate can be
+// reached both directly and through a CDN, which presents its own.
 func PinnedConfig(pin string) (*tls.Config, error) {
 	want, err := hex.DecodeString(strings.ReplaceAll(pin, ":", ""))
 	if err != nil || len(want) != sha256.Size {
 		return nil, errors.New("certificate pin must be a hex SHA-256 hash")
 	}
-	return &tls.Config{
-		InsecureSkipVerify: true, // replaced by VerifyConnection
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			got := sha256.Sum256(cs.PeerCertificates[0].Raw)
-			if !bytes.Equal(got[:], want) {
-				return errors.New("server certificate does not match the pin")
-			}
+	cfg := &tls.Config{InsecureSkipVerify: true} // replaced by VerifyConnection
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		leaf := cs.PeerCertificates[0]
+		if got := sha256.Sum256(leaf.Raw); bytes.Equal(got[:], want) {
 			return nil
-		},
-	}, nil
+		}
+		if cs.ServerName == "" { // an IP address
+			return errors.New("server certificate does not match the pin")
+		}
+		chain := x509.NewCertPool()
+		for _, c := range cs.PeerCertificates[1:] {
+			chain.AddCert(c)
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{DNSName: cs.ServerName, Roots: cfg.RootCAs, Intermediates: chain}); err != nil {
+			return fmt.Errorf("server certificate does not match the pin: %w", err)
+		}
+		return nil
+	}
+	return cfg, nil
 }
 
 // ForTest returns matching server and client configurations.
