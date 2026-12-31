@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -239,18 +240,45 @@ func TestEditEntrances(t *testing.T) {
 
 func TestLogFile(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "log")
-	l, err := openLog(name, 100)
+	lines := func(from, to int) (s string) {
+		for i := from; i <= to; i++ {
+			s += fmt.Sprintln("line", i)
+		}
+		return s
+	}
+	check := func(want string) {
+		t.Helper()
+		if b, err := os.ReadFile(name); err != nil || string(b) != want {
+			t.Errorf("got %q, %v, want %q", b, err, want)
+		}
+	}
+	// From an older version, which kept much more.
+	os.WriteFile(name, []byte(lines(1, 50)), 0o600)
+	os.WriteFile(name+".1", []byte("older"), 0o600)
+	l, err := openLog(name, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer l.f.Close()
+	check(lines(31, 50))
+	if _, err := os.Stat(name + ".1"); err == nil {
+		t.Error("the older log is still there")
+	}
+	// The window reads the file at any time.
+	reader, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
 	lg := log.New(l, "", 0)
-	for range 10 {
-		lg.Print(strings.Repeat("x", 39))
+	for i := 51; i <= 52; i++ {
+		lg.Print("line ", i)
 	}
-	l.f.Close()
-	for _, f := range []string{name, name + ".1"} {
-		if fi, err := os.Stat(f); err != nil || fi.Size() != 80 {
-			t.Error(f, fi, err)
-		}
+	check(lines(31, 52))
+	lg.Print("line 53")
+	check(lines(34, 53))
+	for i := 54; i <= 100; i++ {
+		lg.Print("line ", i)
 	}
+	check(lines(79, 100))
 }

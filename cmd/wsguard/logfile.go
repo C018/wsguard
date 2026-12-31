@@ -1,42 +1,52 @@
 package main
 
-import "os"
+import (
+	"bytes"
+	"os"
+)
 
-// logFile is a log that keeps its size bounded: a full file is renamed to
-// name.1, replacing the previous one.
+// logLines is how many lines of the log are kept.
+const logLines = 1000
+
+// logFile is a log that keeps only its newest lines. It is cut to max lines when it
+// has a tenth more, so that not every line makes it write the file anew.
 type logFile struct {
-	name string
-	max  int64
-	f    *os.File
-	size int64
+	name  string
+	max   int
+	f     *os.File
+	lines int
 }
 
-func openLog(name string, max int64) (*logFile, error) {
-	l := &logFile{name: name, max: max}
-	return l, l.open()
-}
-
-func (l *logFile) open() (err error) {
-	if l.f, err = os.OpenFile(l.name, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err != nil {
-		return err
+func openLog(name string, max int) (*logFile, error) {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	fi, err := l.f.Stat()
-	if err == nil {
-		l.size = fi.Size()
-	}
-	return err
+	os.Remove(name + ".1") // older versions moved a full log there
+	l := &logFile{name: name, max: max, f: f}
+	l.trim()
+	return l, nil
 }
 
 // Write is called by package log, one call at a time.
 func (l *logFile) Write(p []byte) (int, error) {
-	if l.size > 0 && l.size+int64(len(p)) > l.max {
-		l.f.Close()
-		os.Rename(l.name, l.name+".1") // if this fails, the file just grows on
-		if err := l.open(); err != nil {
-			return 0, err
-		}
-	}
 	n, err := l.f.Write(p)
-	l.size += int64(n)
+	l.lines += bytes.Count(p[:n], []byte("\n"))
+	if l.lines > l.max+l.max/10 {
+		l.trim()
+	}
 	return n, err
+}
+
+// trim removes the oldest lines. If it cannot, the file grows on until the next time.
+func (l *logFile) trim() {
+	b, _ := os.ReadFile(l.name)
+	l.lines = bytes.Count(b, []byte("\n"))
+	if l.lines <= l.max {
+		return
+	}
+	for ; l.lines > l.max; l.lines-- {
+		_, b, _ = bytes.Cut(b, []byte("\n"))
+	}
+	os.WriteFile(l.name, b, 0o600) // l.f goes on at the new end
 }

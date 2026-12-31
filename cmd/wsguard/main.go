@@ -98,13 +98,13 @@ func cmdGencert(hosts []string) error {
 func cmdUp(args []string) error {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	verbose := fs.Bool("v", false, "log WireGuard internals")
-	logName := fs.String("log", "", "append the log to this file, and keep it small")
+	logName := fs.String("log", "", "append the log to this file, and keep its newest lines")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errors.New("up needs exactly one configuration file")
 	}
 	if *logName != "" {
-		l, err := openLog(*logName, 4<<20)
+		l, err := openLog(*logName, logLines)
 		if err != nil {
 			return err
 		}

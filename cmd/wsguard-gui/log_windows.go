@@ -6,15 +6,14 @@ import (
 	"strings"
 )
 
-// logTail follows the log of the service. It opens the file only while it reads:
-// the service could not start a new one otherwise.
+// logTail follows the log of the service, which removes the oldest lines now and then.
 type logTail struct {
 	name string
 	pos  int64
 }
 
-// next returns what is new, at most the last 256 KiB. With reset it belongs to a
-// new file, and does not follow what came before.
+// next returns what is new, at most the last 256 KiB. With reset it does not
+// follow what came before, but replaces it.
 func (l *logTail) next() (text string, reset bool) {
 	f, err := os.Open(l.name)
 	if err != nil {

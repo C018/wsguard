@@ -101,6 +101,7 @@ After installing as administrator, open `wsguard` in the start menu. It works mu
 
 - It is only the interface. Tunnels run in a system service, so closing the interface does not affect them, and you can use `wsguard-manage` as well.
 - An active tunnel starts at boot. Only one can be active; activating another one switches to it.
+- The log is trimmed by itself, to about the newest 1000 lines.
 
 ### Compiling and running by hand
 

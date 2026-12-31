@@ -101,6 +101,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 - 它只是界面，隧道由系统服务运行，所以退出界面不影响隧道，也可以和 `wsguard-manage` 混用。
 - 激活的隧道会开机自动启动。同一时间只能激活一条，激活另一条时会自动切换。
+- 日志自动清理，只保留最新的 1000 条左右。
 
 ### 手动编译和运行
 

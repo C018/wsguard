@@ -366,9 +366,6 @@ func (w *window) showLog() {
 	if from, to := w.logView.TextSelection(); from != to || si.NPos+int32(si.NPage) < si.NMax {
 		return
 	}
-	if w.logView.TextLength() > 4<<20 {
-		w.log.pos = 0
-	}
 	text, reset := w.log.next()
 	if reset {
 		w.logView.SetText("")
