@@ -114,9 +114,9 @@ type Options struct {
 	// is closest to plain WireGuard. Each entrance has that many. See lane.
 	Connections int
 	// PerformanceProfile selects the WebSocket send policy. The default
-	// ("standard" or "") keeps the usual batching. "efficient" reuses a
-	// batch per writer and combines HTTP/1.1 server writes. "smooth" also
-	// sends shorter batches when a flow has more than a round's worth.
+	// ("standard" or "") keeps the usual batching. "efficient" copies less on
+	// an HTTP/1.1 server. "smooth" also sends shorter batches when a flow has
+	// more than a round's worth.
 	PerformanceProfile string
 	// BulkMbps is an optional pacing target per WebSocket, in Mbit/s, for
 	// backlogged flows in the smooth profile. Zero leaves the rate alone.
@@ -559,12 +559,9 @@ type writer struct {
 }
 
 func (q *sendQueues) writer(opts Options, l link) writer {
-	w := writer{sendQueues: q, link: l}
-	if opts.efficient() && l.mode() != modeH3 {
-		w.batch = make([]datagram, 0, sendBatch)
-		if opts.PerformanceProfile == "smooth" {
-			w.pace = &pacer{mbps: opts.BulkMbps}
-		}
+	w := writer{sendQueues: q, link: l, batch: make([]datagram, 0, sendBatch)}
+	if opts.PerformanceProfile == "smooth" && l.mode() != modeH3 {
+		w.pace = &pacer{mbps: opts.BulkMbps}
 	}
 	return w
 }
@@ -578,9 +575,6 @@ func (o Options) efficient() bool {
 // costs no latency. To be called without first when q.data is ready.
 func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
 	batch, size := q.batch, 0
-	if batch == nil {
-		batch = make([]datagram, 0, sendBatch)
-	}
 	add := func(d datagram) {
 		batch = append(batch, d)
 		size += d.n
@@ -605,9 +599,7 @@ func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
 	for _, d := range batch {
 		d.free()
 	}
-	if q.batch != nil {
-		clear(batch)
-	}
+	clear(batch)
 	return err
 }
 

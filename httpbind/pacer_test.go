@@ -83,20 +83,20 @@ func TestSmoothWriter(t *testing.T) {
 
 func TestWriterProfiles(t *testing.T) {
 	for _, tc := range []struct {
-		profile       string
-		mode          mode
-		reuse, smooth bool
+		profile string
+		mode    mode
+		smooth  bool
 	}{
-		{"", modeH1, false, false},
-		{"standard", modeH2, false, false},
-		{"efficient", modeH1, true, false},
-		{"smooth", modeH2, true, true},
-		{"smooth", modeH3, false, false},
+		{"", modeH1, false},
+		{"standard", modeH2, false},
+		{"efficient", modeH1, false},
+		{"smooth", modeH2, true},
+		{"smooth", modeH3, false},
 	} {
 		opts := Options{PerformanceProfile: tc.profile}
 		q := New(opts).newQueues()
 		w := q.writer(opts, &wsLink{m: tc.mode})
-		if (w.batch != nil) != tc.reuse || (w.pace != nil) != tc.smooth {
+		if (w.pace != nil) != tc.smooth {
 			t.Errorf("%s: %q", tc.mode, tc.profile)
 		}
 	}
