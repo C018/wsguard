@@ -105,7 +105,7 @@ After installing as administrator, open `wsguard` in the start menu. It works mu
 
 ### Compiling and running by hand
 
-This needs Go 1.27.4, which versions from 1.21 on download by themselves. Running needs administrator or root rights, and on Windows [wintun.dll](https://www.wintun.net/) next to the program.
+This needs Go 1.27.5, which versions from 1.21 on download by themselves. Running needs administrator or root rights, and on Windows [wintun.dll](https://www.wintun.net/) next to the program.
 
 ```sh
 go build ./cmd/wsguard

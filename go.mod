@@ -1,6 +1,6 @@
 module github.com/K4NAgod/wsguard
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.17
@@ -10,11 +10,11 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
-	gvisor.dev/gvisor v0.0.0-20261224034646-b1507870c4d3
+	gvisor.dev/gvisor v0.0.0-20261230075105-b7ef2534a0ae
 )
 
 require (
-	github.com/dblohm7/wingoes v0.0.0-20231019175336-f6e33aa7cc34 // indirect
+	github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect

@@ -1,6 +1,6 @@
 module github.com/K4NAgod/wsguard/cmd/wsguard-gui/rsrc
 
-go 1.27.4
+go 1.27.5
 
 require github.com/tc-hib/winres v0.2.1
 

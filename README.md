@@ -105,7 +105,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ### 手动编译和运行
 
-需要 Go 1.27.4；1.21 以上的版本会自动下载它。运行时需要管理员或 root 权限，Windows 还要把 [wintun.dll](https://www.wintun.net/) 放在程序旁边。
+需要 Go 1.27.5；1.21 以上的版本会自动下载它。运行时需要管理员或 root 权限，Windows 还要把 [wintun.dll](https://www.wintun.net/) 放在程序旁边。
 
 ```sh
 go build ./cmd/wsguard
