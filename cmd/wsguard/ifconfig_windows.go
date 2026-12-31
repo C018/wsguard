@@ -1,14 +1,31 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"log"
 	"net/netip"
 
 	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/usernat"
+	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun"
 )
+
+func createTUN(name string, cfg *config.Config) (tun.Device, error) {
+	id := adapterID(name, cfg)
+	return tun.CreateTUNWithRequestedGUID(name, &id, cfg.MTU)
+}
+
+// adapterID returns an ID that stays the same for a tunnel, as the official client
+// does. Windows tells networks apart by it. With a random one it would record another
+// network each time the tunnel starts: "client", "client 2", "client 3" and so on.
+func adapterID(name string, cfg *config.Config) windows.GUID {
+	h := sha256.Sum256([]byte("wsguard adapter\n" + name + "\n" + publicKey(cfg.PrivateKey)))
+	le := binary.LittleEndian
+	return windows.GUID{Data1: le.Uint32(h[:]), Data2: le.Uint16(h[4:]), Data3: le.Uint16(h[6:]), Data4: [8]byte(h[8:16])}
+}
 
 // withNAT gives clients access to the internet from within this process. Windows
 // allows only one NAT network for each machine, which Hyper-V or Docker may need.

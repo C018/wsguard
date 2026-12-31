@@ -10,6 +10,10 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
+func createTUN(name string, cfg *config.Config) (tun.Device, error) {
+	return tun.CreateTUN(name, cfg.MTU)
+}
+
 func withNAT(dev tun.Device, _ *config.Config) (tun.Device, error) { return dev, nil }
 
 func configureInterface(string, *config.Config, []netip.Prefix, []netip.Prefix) (func(), error) {

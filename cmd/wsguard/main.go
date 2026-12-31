@@ -142,7 +142,7 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 	}
 
 	name := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-	dev, err := tun.CreateTUN(name, cfg.MTU)
+	dev, err := createTUN(name, cfg)
 	if err != nil {
 		return fmt.Errorf("create interface %s: %w (this needs administrator or root rights, and wintun.dll on Windows)", name, err)
 	}
