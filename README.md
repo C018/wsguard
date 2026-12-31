@@ -188,7 +188,7 @@ PerformanceProfile = efficient
 | 想要的效果 | 设置 | 前提 |
 |---|---|---|
 | 总是用最快的入口，失效时自动切换 | `Endpoint` 填多个地址 | 服务端有多个入口 |
-| 经过指定的 IP 或优选域名连接 | 写在 `Endpoint` 的网址后面 | 无 |
+| 经过指定的 IP 或优选域名连接 | 在 `Endpoint` 中写成 `IP@网址` | 无 |
 | 游戏、语音不受丢包和入口故障影响 | `Redundant = yes` | 有多个入口 |
 | 线路丢包时，多线程下载更快 | `Connections = 4` | 端点是 `h2://` 或 `wss://` |
 | 避开拥堵或绕路的运营商线路 | `TryPaths = 9` | 端点是 `h2://` 或 `wss://` |
@@ -218,13 +218,14 @@ Endpoint = wss://a.example.com/tunnel, wss://b.example.com/tunnel, h3://c.exampl
 
 ### 指定 IP 或优选域名
 
-网址后面空一格，可以写要连接的 IP，或者另一个域名，不需要改系统的 hosts：
+在网址前面写上要连接的 IP 或另一个域名，用 `@` 隔开，不需要改系统的 hosts：
 
 ```ini
-Endpoint = h3://203.0.113.5/tunnel, wss://cdn.example.com/tunnel 192.0.2.1, wss://cdn.example.com/tunnel fast.example.net
+Endpoint = h3://203.0.113.5/tunnel, 192.0.2.1@wss://cdn.example.com/tunnel, fast.example.net@wss://cdn.example.com/tunnel
 ```
 
 - 它只决定连到哪里。SNI、Host、证书校验和端口仍取自网址。
+- IPv6 地址直接写，不加方括号，例如 `2001:db8::1@wss://cdn.example.com/tunnel`。
 - 每个入口单独指定，所以同一个网址可以配不同的 IP，作为几个入口填写。
 - 连不上时不会改用网址中域名的 IP。需要后备时，再加一个不指定的入口。
 - `TryPaths` 只在指定的 IP 上，或者指定的域名解析出的所有 IP 之间挑选。

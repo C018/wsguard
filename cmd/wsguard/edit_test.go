@@ -210,19 +210,19 @@ func TestEditEntrances(t *testing.T) {
 	}
 	file := filepath.Join(dir, "client1.conf")
 	c := newConfFile(read(t, dir, "client1.conf"))
-	c = c.set(c.peers()[0], "Endpoint", "https://127.0.0.1:4443/old, wss://cdn.example.com/old 192.0.2.1, h2://cdn.example.com:4443 boost.example.com")
+	c = c.set(c.peers()[0], "Endpoint", "https://127.0.0.1:4443/old, 192.0.2.1@wss://cdn.example.com/old, boost.example.com@h2://cdn.example.com:4443")
 	if err := os.WriteFile(file, []byte(c.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := filepath.Join(dir, "server.conf")
 	must(t, server, "2", "7", "/new", "5")
-	if s := read(t, dir, "client1.conf"); !strings.Contains(s, "\nEndpoint = https://127.0.0.1:4443/new, wss://cdn.example.com/new 192.0.2.1, h2://cdn.example.com:4443/new boost.example.com\n") {
+	if s := read(t, dir, "client1.conf"); !strings.Contains(s, "\nEndpoint = https://127.0.0.1:4443/new, 192.0.2.1@wss://cdn.example.com/new, boost.example.com@h2://cdn.example.com:4443/new\n") {
 		t.Error(s)
 	}
 
 	// A new certificate is for the first of them.
 	c = newConfFile(read(t, dir, "server.conf"))
-	c = c.set(c.iface(), clientEndpoint, "wss://a.example 192.0.2.1, wss://b.example")
+	c = c.set(c.iface(), clientEndpoint, "192.0.2.1@wss://a.example, wss://b.example")
 	if err := os.WriteFile(server, []byte(c.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}

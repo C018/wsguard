@@ -423,7 +423,7 @@ func TestUnauthorized(t *testing.T) {
 
 func TestParseEndpoint(t *testing.T) {
 	b := httpbind.New(httpbind.Options{})
-	for _, s := range []string{"https://h/x", "h3://h", "h2://[2001:db8::1]:8443/", "wss://example.com:8443/x?y=1", "wss://h/x 192.0.2.1", "h3://h 2001:db8::1", "h2://h:8443  cdn.example.com"} {
+	for _, s := range []string{"https://h/x", "h3://h", "h2://[2001:db8::1]:8443/", "wss://example.com:8443/x?y=1", "192.0.2.1@wss://h/x", "2001:db8::1@h3://h", "cdn.example.com@h2://h:8443", "wss://user@h/x@y"} {
 		if _, err := b.ParseEndpoint("https://first/, " + s); err != nil {
 			t.Error(err)
 		}
@@ -435,14 +435,14 @@ func TestParseEndpoint(t *testing.T) {
 			t.Errorf("round trip: got %q want %q", ep.DstToString(), s)
 		}
 	}
-	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443", "", "https://h, 1.2.3.4:51820", "https://h,", "wss://h/x 192.0.2.1:443", "wss://h/x [2001:db8::1]", "wss://h/x https://i/", "wss://h/x i j"} {
+	for _, s := range []string{"1.2.3.4:51820", "http://example.com", "https://", "https://:443", "", "https://h, 1.2.3.4:51820", "https://h,", "192.0.2.1:443@wss://h/x", "[2001:db8::1]@wss://h/x", "@wss://h/x", "i j@wss://h/x", "i@j@wss://h/x", "192.0.2.1@h/x", "wss://h/x 192.0.2.1"} {
 		if _, err := b.ParseEndpoint(s); err == nil {
 			t.Errorf("%q accepted", s)
 		}
 	}
 }
 
-// What follows the URL is where the client connects to, and nothing else. The URL's
+// What precedes the URL is where the client connects to, and nothing else. The URL's
 // host has no address here, but is the name for TLS and HTTP.
 func TestOtherHost(t *testing.T) {
 	for scheme, mode := range modes {
@@ -480,13 +480,13 @@ func TestOtherHost(t *testing.T) {
 			if scheme == "wss" || scheme == "h2" {
 				o.TryPaths = 10
 			}
-			p, err := wgtest.NewPair(srv.bind, httpbind.New(o), fmt.Sprintf("%s://cdn.test:%d/ boost.test", scheme, srv.port), httpbind.MTU)
+			p, err := wgtest.NewPair(srv.bind, httpbind.New(o), fmt.Sprintf("boost.test@%s://cdn.test:%d/", scheme, srv.port), httpbind.MTU)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer p.Close()
 			p.Client.DialTCP(t.Context(), netip.AddrPortFrom(wgtest.ServerIP, 7)) // nobody listens
-			log.wait("boost.test: connected via "+mode, 5*time.Second)
+			log.wait(fmt.Sprintf("boost.test@%s://cdn.test:%d/: connected via %s", scheme, srv.port, mode), 5*time.Second)
 			if h := srv.host.Load(); h != fmt.Sprintf("cdn.test:%d", srv.port) {
 				t.Errorf("request for %v", h)
 			}

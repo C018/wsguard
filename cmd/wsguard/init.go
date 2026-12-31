@@ -432,7 +432,7 @@ func (w *wizard) readClient(name string) (string, error) {
 
 func (w *wizard) enterClient() {
 	w.say("\n以下各项都可以在服务端生成的 clientN.conf 里找到。")
-	endpoint := w.ask("服务器地址 Endpoint（如 https://vpn.example.com/路径，也可用 h3://、h2://、wss://；多个入口用逗号分隔；网址后空一格可指定要连接的 IP 或域名）", "", checkEndpoint)
+	endpoint := w.ask("服务器地址 Endpoint（如 https://vpn.example.com/路径，也可用 h3://、h2://、wss://；多个入口用逗号分隔；要指定连接的 IP 或域名，写成 IP@网址）", "", checkEndpoint)
 	token := w.ask("Token（没有则留空）", "", nil)
 	pin := w.ask("证书指纹 CertSHA256（服务器用正式证书时留空）", "", optional(func(s string) error {
 		_, err := selfcert.PinnedConfig(s)

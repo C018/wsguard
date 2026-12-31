@@ -14,7 +14,7 @@
 //
 // An endpoint can list several URLs of one server. The client is connected to all of
 // them, and uses the one that answers fastest, see entrance. Each URL can have the
-// host to connect to after it, see ParseEntrance.
+// host to connect to before it, see ParseEntrance.
 //
 // Five properties shape the code:
 //
@@ -287,24 +287,28 @@ func (b *Bind) current() *generation {
 	return b.gen
 }
 
-// ParseEntrance parses a part of an endpoint: a URL, and optionally, after a space, the
-// host to connect to, which is a name or an IP address. The URL's host is the default.
-// It still is the name in the TLS handshake and in the request if they differ. So the
-// client can choose by which address it reaches a CDN, for example.
+// ParseEntrance parses a part of an endpoint: a URL, which can have the host to connect
+// to before it, as in "192.0.2.1@wss://example.com/path". That is a name or an IP
+// address. The URL's host is the default. It still is the name in the TLS handshake and
+// in the request if they differ. So the client can choose by which address it reaches a
+// CDN, for example.
 func ParseEntrance(s string) (u *url.URL, host string, err error) {
-	s, host, other := strings.Cut(strings.TrimSpace(s), " ")
+	s = strings.TrimSpace(s)
+	host, rest, other := strings.Cut(s, "@")
+	if other = other && !strings.Contains(host, "/"); other { // else the @ is in the URL
+		s = rest
+	}
 	if u, err = url.Parse(s); err != nil {
 		return nil, "", err
 	}
-	if _, ok := schemes[u.Scheme]; !ok || u.Hostname() == "" {
-		return nil, "", errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL")
+	if _, ok := schemes[u.Scheme]; !ok || u.Hostname() == "" || strings.Contains(s, " ") {
+		return nil, "", errors.New("httpbind: endpoint must be an https, h3, h2 or wss URL without spaces, or host@URL")
 	}
 	if !other {
 		return u, u.Hostname(), nil
 	}
-	host = strings.TrimSpace(host)
-	if _, err := netip.ParseAddr(host); err != nil && strings.ContainsAny(host, " \t:/@[]") {
-		return nil, "", fmt.Errorf("httpbind: %q after the URL is not a host name or IP address", host)
+	if _, err := netip.ParseAddr(host); host == "" || err != nil && strings.ContainsAny(host, " \t:[]") {
+		return nil, "", fmt.Errorf("httpbind: %q before the @ is not a host name or IP address", host)
 	}
 	return u, host, nil
 }

@@ -188,7 +188,7 @@ All of these are off by default, and set on the client:
 | Goal | Setting | Requires |
 |---|---|---|
 | Always use the fastest entrance, and switch when it fails | Several addresses in `Endpoint` | A server with several entrances |
-| Connect by a certain IP address or another name | Put it after the URL in `Endpoint` | Nothing |
+| Connect by a certain IP address or another name | `address@URL` in `Endpoint` | Nothing |
 | Keep games and calls free of lost packets and failing entrances | `Redundant = yes` | Several entrances |
 | Faster parallel downloads when packets are lost | `Connections = 4` | An `h2://` or `wss://` endpoint |
 | Avoid paths that are congested or take a detour | `TryPaths = 9` | An `h2://` or `wss://` endpoint |
@@ -218,13 +218,14 @@ The client connects to all entrances, uses the one with the lowest delay, and ke
 
 ### A certain address, or another name
 
-After the URL and a space, you can put the IP address to connect to, or another name. There is no need to change the hosts file of the system:
+Before the URL and an `@`, you can put the IP address to connect to, or another name. There is no need to change the hosts file of the system:
 
 ```ini
-Endpoint = h3://203.0.113.5/tunnel, wss://cdn.example.com/tunnel 192.0.2.1, wss://cdn.example.com/tunnel fast.example.net
+Endpoint = h3://203.0.113.5/tunnel, 192.0.2.1@wss://cdn.example.com/tunnel, fast.example.net@wss://cdn.example.com/tunnel
 ```
 
 - This only decides where the connection goes. The SNI, the Host header, the name in the certificate and the port are still those of the URL.
+- IPv6 addresses have no brackets here, as in `2001:db8::1@wss://cdn.example.com/tunnel`.
 - It applies to one entrance. So the same URL can be listed several times, with different addresses.
 - When this fails, the client does not try the addresses of the URL's own name. To have those as a fallback, add an entrance without an address.
 - `TryPaths` only uses the given address, or all addresses of the given name.

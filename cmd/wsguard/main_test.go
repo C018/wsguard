@@ -253,7 +253,7 @@ func TestSelectRoutes(t *testing.T) {
 }
 
 func TestResolveEndpoints(t *testing.T) {
-	cfg := &config.Config{Peers: []config.Peer{{Endpoint: "wss://a.example/x, h3://b.example:8443/"}, {}, {Endpoint: "h2://c.example, wss://a.example/x 192.0.2.4, wss://a.example d.example"}}}
+	cfg := &config.Config{Peers: []config.Peer{{Endpoint: "wss://a.example/x, h3://b.example:8443/"}, {}, {Endpoint: "h2://c.example, 192.0.2.4@wss://a.example/x, d.example@wss://a.example"}}}
 	hosts := map[string]string{"a.example": "192.0.2.1", "b.example": "2001:db8::1", "c.example": "192.0.2.3", "192.0.2.4": "192.0.2.4", "d.example": "192.0.2.5"}
 	got := resolveEndpoints(t.Context(), cfg, func(_ context.Context, host string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr(hosts[host])}, nil

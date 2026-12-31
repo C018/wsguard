@@ -384,7 +384,7 @@ func (e *editor) eachEndpoint(f func(*url.URL)) int {
 			f(u)
 			urls[i] = u.String()
 			if host != u.Hostname() {
-				urls[i] += " " + host
+				urls[i] = host + "@" + urls[i]
 			}
 		}
 		return c.set(header, key, strings.Join(urls, ", "))
