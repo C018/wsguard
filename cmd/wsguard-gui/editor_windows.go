@@ -1,12 +1,10 @@
 package main
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
-	"encoding/base64"
 	"regexp"
 	"strings"
 
+	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
 )
@@ -80,24 +78,13 @@ func publicKey(text string) string {
 	if m == nil {
 		return ""
 	}
-	b, err := base64.StdEncoding.DecodeString(m[1])
-	if err != nil {
-		return ""
-	}
-	k, err := ecdh.X25519().NewPrivateKey(b)
-	if err != nil {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+	priv, _ := config.ParseKey(m[1])
+	return config.FormatKey(config.PublicKey(priv))
 }
 
 // newConfig returns the start of a configuration, with a new key.
 func newConfig() string {
-	k, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		panic(err) // rand.Reader never fails
-	}
-	return "[Interface]\nPrivateKey = " + base64.StdEncoding.EncodeToString(k.Bytes()) + `
+	return "[Interface]\nPrivateKey = " + config.FormatKey(config.NewKey()) + `
 Address = 10.9.0.2/24
 Token = 
 DNS = 1.1.1.1

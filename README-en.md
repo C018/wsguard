@@ -370,9 +370,9 @@ One CPU under WSL2 (Ryzen 9 7845HX). Median of five runs, 11 queued packets of 1
 
 | Profile | ns per 11 packets | Bytes allocated | Writes |
 |---|---:|---:|---:|
-| `standard` | 2674 | 280 | 1 |
-| `efficient` | 2506 | 280 | 1 |
-| `smooth` | 3309 | 560 | 2 |
+| `standard` | 2129 | 0 | 1 |
+| `efficient` | 1839 | 0 | 1 |
+| `smooth` | 2120 | 0 | 2 |
 
 To compare delay under load, run the second command with each profile. Add `-bulk-mbps 32` to try pacing with `smooth`.
 
@@ -404,6 +404,8 @@ The first one uses a tunnel MTU of 1280. The emulated path does not allow path M
 | `cmd/bench/` | Benchmarks; they run in one process and need no privileges |
 | `internal/usernat/` | NAT in user space for Windows servers, based on gVisor |
 | `internal/netem/` | Emulated links with limited rate, delay and loss, based on gVisor |
+| `internal/netstack/` | Creates TCP/IP stacks within the process, for the two packages above and the tests |
+| `internal/config/` | Reads configuration files and keys |
 
 - Tests: `go test ./...`. Always run them after updating Go or a dependency, as two parts depend on how the standard library works inside. Go's HTTP/2 server has extended CONNECT disabled by default, and `httpbind/internal/xconnect` enables it for the whole process. The standard client cannot send such requests, so the h2 client is our own (`httpbind/h2client.go`).
 - Standards: WebSocket as in RFC 6455 and RFC 8441, and WebTransport datagrams over HTTP/3, without WebTransport streams.

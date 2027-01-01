@@ -3,6 +3,8 @@ package main
 import (
 	"slices"
 	"strings"
+
+	"github.com/K4NAgod/wsguard/internal/config"
 )
 
 // clientEndpoint is a comment in a server's [Interface] section: the Endpoint
@@ -14,8 +16,7 @@ const clientEndpoint = "# ClientEndpoint"
 type confFile []string
 
 func newConfFile(text string) confFile {
-	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
-	return strings.Split(strings.TrimRight(text, "\n"), "\n")
+	return strings.Split(strings.TrimRight(config.Normalize(text), "\n"), "\n")
 }
 
 func (c confFile) String() string { return strings.Join(c, "\n") + "\n" }

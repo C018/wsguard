@@ -34,25 +34,21 @@
 package httpbind
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/K4NAgod/wsguard/internal/config"
-	"github.com/K4NAgod/wsguard/internal/flow"
 	"golang.zx2c4.com/wireguard/conn"
 )
 
@@ -142,7 +138,7 @@ type Options struct {
 	// Resolve, DialTCP and ListenUDP replace the operating system's name lookup and
 	// sockets on clients. ListenUDP returns a socket for reaching server.
 	Resolve   func(ctx context.Context, host string) ([]netip.Addr, error)
-	DialTCP   func(ctx context.Context, network, addr string) (net.Conn, error)
+	DialTCP   DialFunc
 	ListenUDP func(server netip.Addr) (net.PacketConn, error)
 }
 
@@ -196,11 +192,16 @@ func copyDatagram(p []byte) datagram {
 type link interface {
 	mode() mode
 	// send sends datagrams in order. It may block. Any error means the link is dead.
-	send(ctx context.Context, batch []datagram) error
-	recv(ctx context.Context) (datagram, error)
+	send(batch []datagram) error
+	recv() (datagram, error)
 	ping(ctx context.Context) error // client side: waits for the server's answer
+	// close ends the link, and with it a send or recv in progress. When it returns,
+	// the link does not use what is below it anymore.
 	close()
 }
+
+// DialFunc is the type of net.Dialer.DialContext.
+type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
 
 var (
 	_ conn.Bind     = (*Bind)(nil)
@@ -232,14 +233,7 @@ func New(opts Options) *Bind {
 	if opts.DialTCP == nil {
 		opts.DialTCP = new(net.Dialer).DialContext
 	}
-	dial := dialTarget(opts.DialTCP)
-	opts.DialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := dial(ctx, network, addr)
-		if err == nil {
-			tuneTCP(c)
-		}
-		return c, err
-	}
+	opts.DialTCP = dialTarget(opts.DialTCP)
 	if opts.Resolve == nil {
 		opts.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -321,10 +315,9 @@ func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 		if err != nil {
 			return nil, err
 		}
-		if u.Path == "" {
-			u.Path = "/"
-		}
-		e.entrances = append(e.entrances, &entrance{endpoint: e, label: strings.TrimSpace(s), url: u, host: host, mode: schemes[u.Scheme]})
+		n := &entrance{endpoint: e, label: strings.TrimSpace(s), url: u, host: host, mode: schemes[u.Scheme]}
+		u.Scheme, u.Path = "https", cmp.Or(u.Path, "/")
+		e.entrances = append(e.entrances, n)
 	}
 	e.active = e.entrances[0]
 	if b.opts.Redundant && len(e.entrances) > 1 {
@@ -370,25 +363,9 @@ func (b *Bind) Send(bufs [][]byte, cep conn.Endpoint) error {
 	return nil
 }
 
-// queue queues a copy of p on one of the lanes.
-func queue(lanes []*lane, p []byte, now time.Time) {
-	l := lanes[int(flow.Of(p)>>16)%len(lanes)] // the fair queue uses the lower bits
-	d := copyDatagram(p)
-	d.at = now
-	if !isControl(p) {
-		l.data.push(d, p)
-		return
-	}
-	select {
-	case l.control <- d:
-	default:
-		d.free()
-	}
-}
-
 func (g *generation) receive(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 	take := func(i int, d datagram) {
-		sizes[i] = copy(packets[i], (*d.buf)[:d.n])
+		sizes[i] = copy(packets[i], d.bytes())
 		eps[i] = d.ep
 		d.free()
 	}
@@ -411,205 +388,13 @@ func (g *generation) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
 	return n, nil
 }
 
-// ServeHTTP accepts a client's WebTransport session or WebSocket, over any HTTP
-// version, and serves it until it closes. Requests that are neither, or lack the
-// token, get 404 so that the endpoint does not advertise itself.
-func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	accept := b.acceptor(r)
-	if accept == nil || !b.authorized(r) {
-		http.NotFound(w, r)
-		return
-	}
-	g := b.current()
-	if g == nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	l, err := accept(w, r)
-	if err != nil {
-		b.opts.Logf("%s: %v", logAddr(r), err)
-		return
-	}
-	ctx, cancel := context.WithCancel(g.ctx)
-	defer cancel()
-	defer context.AfterFunc(r.Context(), cancel)()
-	// A client that looks for a faster path opens connections which it may not use.
-	// It uses one from the first datagram on.
-	d, err := l.recv(ctx)
-	if err != nil {
-		l.close()
-		return
-	}
-	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
-	ep := &endpoint{addr: addr}
-	ep.active = &entrance{endpoint: ep}
-	ln := &lane{
-		entrance:   ep.active,
-		id:         r.Header.Get(laneHeader),
-		sendQueues: b.newQueues(),
-		cancel:     cancel,
-	}
-	defer b.join(ln, r.Header.Get(redundantHeader))()
-	b.opts.Logf("%s: connected via %s", logAddr(r), l.mode())
-	sender := make(chan struct{})
-	go func() {
-		defer close(sender)
-		defer cancel()
-		w := ln.writer(b.opts, l)
-		defer w.stop()
-		for {
-			var err error
-			select {
-			case <-ctx.Done():
-				return
-			case d := <-ln.control:
-				err = w.sendQueued(ctx, d)
-			case <-ln.data.ready:
-				err = w.sendQueued(ctx)
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	g.deliver(ctx, d, ln.endpoint)
-	readLoop(ctx, l, g, ln.endpoint) // closes l, which ends a send in progress
-	cancel()
-	<-sender // w must not be used after the handler has returned
-	b.opts.Logf("%s: disconnected", logAddr(r))
-}
-
-// join attaches l to the endpoint of its client, which is l's own if there is no
-// other. The returned function detaches it.
-func (b *Bind) join(l *lane, redundantID string) (leave func()) {
-	client, _, _ := strings.Cut(l.id, ".")
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if e := b.clients[client]; e != nil {
-		l.entrance = e
-	} else {
-		if client != "" {
-			b.clients[client] = l.entrance
-		}
-		l.leaveGroup = b.joinGroup(l.endpoint, redundantID)
-	}
-	l.attach(l)
-	return func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		l.detach(l)
-		if len(l.current()) == 0 { // a client's only entrance is the active one
-			delete(b.clients, client)
-			l.leaveGroup()
-		}
-	}
-}
-
-// logAddr is the client's address for log messages. Behind a proxy the port is
-// unknown and set to 0, which is left out.
-func logAddr(r *http.Request) string {
-	if a, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && a.Port() == 0 {
-		return a.Addr().String()
-	}
-	return r.RemoteAddr
-}
-
-func (b *Bind) authorized(r *http.Request) bool {
-	return b.opts.Token == "" ||
-		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.opts.Token)) == 1
-}
-
-func (b *Bind) requestHeader(e *lane) http.Header {
-	h := http.Header{}
-	if e.redundantID != "" {
-		h.Set(redundantHeader, e.redundantID)
-	}
-	if b.opts.Token != "" {
-		h.Set("Authorization", "Bearer "+b.opts.Token)
-	}
-	return h
-}
-
-// sendQueues hold what waits to be sent on a lane. Only one goroutine sends.
-type sendQueues struct {
-	control chan datagram
-	data    *fairQueue
-}
-
-func (b *Bind) newQueues() sendQueues {
-	return sendQueues{control: make(chan datagram, controlQueueLen), data: newFairQueue(b.opts.QueueLen)}
-}
-
-// isControl reports whether a message is WireGuard's own: a handshake or a
-// keepalive. These go first, so that a long queue does not end the session. Small
-// data packets must not: they would overtake others of the same connection inside
-// the tunnel, and with traffic both ways that can stall its TCP (seen with gVisor).
-func isControl(p []byte) bool {
-	const handshakeInitiation, cookieReply, keepaliveSize = 1, 3, 32
-	return p[0] >= handshakeInitiation && p[0] <= cookieReply || len(p) == keepaliveSize
-}
-
-// A writer belongs to one connection, not to the queue that a replacement
-// may take over. Only its send loop uses the scratch space.
-type writer struct {
-	*sendQueues
-	link
-	batch []datagram
-	pace  *pacer
-}
-
-func (q *sendQueues) writer(opts Options, l link) writer {
-	w := writer{sendQueues: q, link: l, batch: make([]datagram, 0, sendBatch)}
-	if opts.PerformanceProfile == "smooth" && l.mode() != modeH3 {
-		w.pace = &pacer{mbps: opts.BulkMbps}
-	}
-	return w
-}
-
-func (o Options) efficient() bool {
-	return o.PerformanceProfile == "efficient" || o.PerformanceProfile == "smooth"
-}
-
-// sendQueued sends first, which came from q.control, and whatever else is already
-// queued, except the data that AQM drops. It does not wait for more, so batching
-// costs no latency. To be called without first when q.data is ready.
-func (q *writer) sendQueued(ctx context.Context, first ...datagram) error {
-	batch, size := q.batch, 0
-	add := func(d datagram) {
-		batch = append(batch, d)
-		size += d.n
-	}
-	for _, d := range first {
-		add(d)
-	}
-	for more := true; more && len(batch) < sendBatch && size < sendBatchBytes; {
-		select {
-		case d := <-q.control:
-			add(d)
-		default:
-			more = false
-		}
-	}
-	// If there is more data than fits, this makes q.data ready again.
-	batch = q.data.pop(batch, size, time.Now(), q.pace)
-	if len(batch) == 0 {
-		return nil
-	}
-	err := q.send(ctx, batch)
-	for _, d := range batch {
-		d.free()
-	}
-	clear(batch)
-	return err
-}
-
-// readLoop delivers datagrams to g until the link fails, then closes it.
-// Blocking on a full g.recv is intended: h2 turns it into backpressure, and h3
-// drops in quic-go's bounded receive queue.
+// readLoop delivers datagrams to g until the link fails or ctx is done, then closes
+// the link. Blocking on a full g.recv is intended: h2 turns it into backpressure, and
+// h3 drops in quic-go's bounded receive queue.
 func readLoop(ctx context.Context, l link, g *generation, ep *endpoint) {
 	defer l.close()
 	for {
-		d, err := l.recv(ctx)
+		d, err := l.recv()
 		if err != nil || !g.deliver(ctx, d, ep) {
 			return
 		}
@@ -628,157 +413,5 @@ func (g *generation) deliver(ctx context.Context, d datagram, ep *endpoint) bool
 	case <-ctx.Done():
 		d.free()
 		return false
-	}
-}
-
-// endpoint is a peer's address: a server to connect to (client side), or a client
-// that is connected (server side).
-type endpoint struct {
-	name      string         // client side: as configured
-	entrances []*entrance    // client side
-	addr      netip.AddrPort // server side
-	group     *group         // only with Options.Redundant
-
-	leaveGroup func() // server side
-
-	mu     sync.Mutex
-	active *entrance   // the one that data is sent to
-	gen    *generation // client side: generation whose lanes run
-
-	traffic atomic.Int64  // bytes in both directions
-	joined  chan struct{} // client side: an entrance has a new connection
-	search  chan struct{} // client side: full while no lane may look for paths
-}
-
-// entrance is one of the ways into a server, such as a CDN or its own address. A client
-// is connected to all of them. It sends to one of them only, and the server answers
-// where it last heard from the client, as always in WireGuard. A server's endpoint
-// has a single entrance.
-type entrance struct {
-	*endpoint
-	label string // client side: for log messages
-	url   *url.URL
-	host  string // client side: what to connect to, see ParseEntrance
-	mode  mode
-
-	redundantID string // client side: only with Options.Redundant
-	nextAddr    int    // client side: for comparePaths, one at a time
-
-	// These are guarded by endpoint.mu.
-	lanes   []*lane       // those in use; never changed in place
-	session *session      // client side: that of the first lane, or nil if it has none
-	delay   time.Duration // client side: when last compared
-}
-
-// lane is one of the HTTP connections of an entrance. Each works as if it were the
-// only one, with queues of its own. The connections inside the tunnel are spread
-// over the lanes by their hash, so each keeps its order, and waits for the
-// retransmission of lost packets only on its lane.
-//
-// The client's first lane is always in use, the others while they are connected. The
-// client tells the server an ID for itself and the lane, so that one that reconnects
-// takes the place of the old one. That one stays open for a while, since what is on
-// its way there would be lost.
-type lane struct {
-	*entrance
-	label string     // client side: for log messages
-	first bool       // client side
-	best  netip.Addr // client side: of the server, on the fastest path, if known
-	id    string     // "client.lane", or empty if there is only one
-	sendQueues
-	cancel context.CancelFunc // server side: closes the connection
-}
-
-func (e *endpoint) current() []*lane {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.active.lanes
-}
-
-// attach puts l in use, in place of an older lane with the same ID, if any.
-func (e *entrance) attach(l *lane) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	lanes := []*lane{l}
-	for _, o := range e.lanes {
-		if o.id != l.id {
-			lanes = append(lanes, o)
-		} else {
-			time.AfterFunc(retireDelay, o.cancel)
-		}
-	}
-	e.lanes = lanes
-}
-
-func (e *entrance) detach(l *lane) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lanes = slices.DeleteFunc(slices.Clone(e.lanes), func(o *lane) bool { return o == l })
-}
-
-func (e *endpoint) ClearSrc()           {}
-func (e *endpoint) SrcToString() string { return "" }
-func (e *endpoint) SrcIP() netip.Addr   { return netip.Addr{} }
-func (e *endpoint) DstIP() netip.Addr   { return e.addr.Addr() }
-
-// DstToString tells which entrance is in use, for the interface to WireGuard's state.
-func (e *endpoint) DstToString() string {
-	if e.entrances == nil {
-		return e.addr.String()
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.active.label
-}
-
-func (e *endpoint) DstToBytes() []byte {
-	if e.entrances != nil {
-		return []byte(e.name)
-	}
-	b, _ := e.addr.MarshalBinary()
-	return b
-}
-
-func (e *endpoint) ensureClient(b *Bind, g *generation) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.gen == g {
-		return
-	}
-	e.gen, e.active = g, e.entrances[0]
-	for _, n := range e.entrances {
-		n.session, n.delay = nil, math.MaxInt64
-		n.connect(b, g)
-	}
-	if len(e.entrances) > 1 {
-		go b.compareEntrances(g, e)
-	} else if b.opts.Redundant {
-		b.opts.Logf("%s: ignoring Redundant, which needs several entrances", e.name)
-	}
-}
-
-// connect starts the lanes of e.
-func (e *entrance) connect(b *Bind, g *generation) {
-	n := b.opts.Connections
-	if (n > 1 || b.opts.TryPaths > 0) && e.mode != modeH2 && e.mode != modeH1 {
-		b.opts.Logf("%s: ignoring Connections and TryPaths, which need h2:// or wss://", e.label)
-		n = 1
-	}
-	if b.opts.efficient() && e.mode == modeH3 {
-		b.opts.Logf("%s: ignoring PerformanceProfile, which applies only to WebSocket", e.label)
-	}
-	client := rand.Text()
-	for i := range n {
-		l := &lane{entrance: e, label: e.label, sendQueues: b.newQueues()}
-		if n > 1 {
-			l.id = fmt.Sprintf("%s.%d", client, i)
-		}
-		if i == 0 {
-			l.first = true
-			e.lanes = []*lane{l}
-		} else {
-			l.label = fmt.Sprintf("%s (%d)", e.label, i+1)
-		}
-		go l.runClient(b, g)
 	}
 }

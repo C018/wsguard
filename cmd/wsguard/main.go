@@ -134,12 +134,7 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 	} else if cfg.MTU < httpbind.MTU {
 		log.Printf("warning: MTU %d is below %d; some games lose their larger packets", cfg.MTU, httpbind.MTU)
 	}
-	// Relative certificate paths are relative to the configuration file.
-	for _, p := range []*string{&cfg.Cert, &cfg.Key} {
-		if *p != "" && !filepath.IsAbs(*p) {
-			*p = filepath.Join(filepath.Dir(file), *p)
-		}
-	}
+	cfg.Cert, cfg.Key = under(filepath.Dir(file), cfg.Cert), under(filepath.Dir(file), cfg.Key)
 
 	name := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 	dev, err := createTUN(name, cfg)
@@ -193,6 +188,14 @@ func up(ctx context.Context, file string, verbose bool, started func()) error {
 		started()
 		return nil
 	})
+}
+
+// under returns a path from a configuration file in dir, to which relative ones refer.
+func under(dir, path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
 }
 
 // run brings a tunnel up on dev, calls ready, and serves until ctx is done. It
@@ -331,13 +334,10 @@ func greet(wg *device.Device, cfg *config.Config, endpoint string, renew bool) {
 // resolveEndpoints returns the addresses of all peers' servers.
 func resolveEndpoints(ctx context.Context, cfg *config.Config, resolve func(context.Context, string) ([]netip.Addr, error)) (out []netip.Addr) {
 	for _, p := range cfg.Peers {
-		if p.Endpoint == "" {
-			continue
-		}
 		for s := range strings.SplitSeq(p.Endpoint, ",") {
 			_, host, err := httpbind.ParseEntrance(s)
 			if err != nil {
-				continue // IpcSet reports it
+				continue // there is none, or IpcSet reports it
 			}
 			addrs, err := resolve(ctx, host)
 			if err != nil {

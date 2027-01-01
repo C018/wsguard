@@ -4,8 +4,6 @@ package config
 
 import (
 	"bufio"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +61,11 @@ type Peer struct {
 	Keepalive    int
 }
 
+// Normalize returns the text of a file without a byte order mark and carriage returns.
+func Normalize(text string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
+}
+
 // Parse reads a configuration.
 func Parse(r io.Reader) (*Config, error) {
 	c := &Config{Path: "/", H2: true, H3: true}
@@ -116,7 +119,7 @@ var errUnknownKey = errors.New("unknown key")
 func (c *Config) set(k, v string) (err error) {
 	switch k {
 	case "privatekey":
-		c.PrivateKey, err = key(v)
+		c.PrivateKey, err = ParseKey(v)
 	case "address":
 		c.Addresses, err = prefixes(c.Addresses, v)
 	case "mtu":
@@ -125,13 +128,9 @@ func (c *Config) set(k, v string) (err error) {
 			err = errors.New("out of range")
 		}
 	case "dns":
-		for _, f := range strings.Split(v, ",") {
-			a, err := netip.ParseAddr(strings.TrimSpace(f))
-			if err != nil {
-				return err
-			}
-			c.DNS = append(c.DNS, a)
-		}
+		var list []netip.Addr
+		list, err = ParseAddrs(v)
+		c.DNS = append(c.DNS, list...)
 	case "nat":
 		c.NAT, err = yes(v)
 	case "directudpports":
@@ -219,9 +218,9 @@ func yes(v string) (bool, error) {
 func (p *Peer) set(k, v string) (err error) {
 	switch k {
 	case "publickey":
-		p.PublicKey, err = key(v)
+		p.PublicKey, err = ParseKey(v)
 	case "presharedkey":
-		p.PresharedKey, err = key(v)
+		p.PresharedKey, err = ParseKey(v)
 	case "allowedips":
 		p.AllowedIPs, err = prefixes(p.AllowedIPs, v)
 	case "endpoint":
@@ -304,12 +303,16 @@ func (c *Config) UAPI() string {
 	return b.String()
 }
 
-func key(s string) (string, error) {
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil || len(b) != 32 {
-		return "", errors.New("not a base64 32-byte key")
+// ParseAddrs parses addresses that are separated by commas.
+func ParseAddrs(s string) (list []netip.Addr, err error) {
+	for _, f := range strings.Split(s, ",") {
+		a, err := netip.ParseAddr(strings.TrimSpace(f))
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, a)
 	}
-	return hex.EncodeToString(b), nil
+	return list, nil
 }
 
 func prefixes(dst []netip.Prefix, s string) ([]netip.Prefix, error) {

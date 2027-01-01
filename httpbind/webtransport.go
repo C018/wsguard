@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -61,7 +62,7 @@ type wtLink struct {
 	str     h3Stream
 	ctx     context.Context // done when the session has ended
 	cancel  context.CancelFunc
-	dispose func()
+	closing func()
 	head    func(context.Context) error // client side: makes a request
 
 	sent    uint32           // used by send only: number of the last message in parts
@@ -70,8 +71,9 @@ type wtLink struct {
 }
 
 func newWTLink(str h3Stream, dispose func()) *wtLink {
-	l := &wtLink{str: str, dispose: dispose}
+	l := &wtLink{str: str}
 	l.ctx, l.cancel = context.WithCancel(context.Background())
+	l.closing = sync.OnceFunc(func() { l.cancel(); dispose() })
 	go func() {
 		// The stream carries only capsules, none of which matter here. Its end is
 		// the end of the session.
@@ -82,15 +84,11 @@ func newWTLink(str h3Stream, dispose func()) *wtLink {
 }
 
 func (l *wtLink) mode() mode { return modeH3 }
+func (l *wtLink) close()     { l.closing() }
 
 // ping makes a request that the server refuses, since WebTransport has no pings, and
 // QUIC's own measurement contains the time by which acknowledgments are delayed.
 func (l *wtLink) ping(ctx context.Context) error { return l.head(ctx) }
-
-func (l *wtLink) close() {
-	l.cancel()
-	l.dispose()
-}
 
 // A message that does not fit a datagram is sent as two parts. That happens until
 // path MTU discovery is done, and on paths with a small MTU. A part begins with a
@@ -110,14 +108,13 @@ type part struct {
 	data   []byte
 }
 
-func (l *wtLink) send(_ context.Context, batch []datagram) error {
+func (l *wtLink) send(batch []datagram) error {
 	for _, d := range batch {
 		if l.ctx.Err() != nil {
 			return net.ErrClosed
 		}
 		err := l.str.SendDatagram(d.bytes())
-		var tooLarge *quic.DatagramTooLargeError
-		if errors.As(err, &tooLarge) {
+		if tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
 			err = l.sendParts(d.bytes(), int(tooLarge.MaxDatagramPayloadSize)-maxStreamLen-partHeader)
 		}
 		if err != nil {
@@ -137,8 +134,7 @@ func (l *wtLink) sendParts(p []byte, size int) error {
 		l.out = binary.BigEndian.AppendUint32(append(l.out[:0], firstPart+byte(i)), l.sent)
 		l.out = append(l.out, data...)
 		err := l.str.SendDatagram(l.out)
-		var tooLarge *quic.DatagramTooLargeError
-		if errors.As(err, &tooLarge) { // the path MTU has just shrunk
+		if _, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok { // the path MTU has just shrunk
 			return nil
 		}
 		if err != nil {
@@ -148,13 +144,9 @@ func (l *wtLink) sendParts(p []byte, size int) error {
 	return nil
 }
 
-func (l *wtLink) recv(ctx context.Context) (datagram, error) {
-	// A datagram read is canceled by either context.
-	rctx, cancel := context.WithCancel(l.ctx)
-	defer cancel()
-	defer context.AfterFunc(ctx, cancel)()
+func (l *wtLink) recv() (datagram, error) {
 	for {
-		p, err := l.str.ReceiveDatagram(rctx)
+		p, err := l.str.ReceiveDatagram(l.ctx)
 		if err != nil {
 			return datagram{}, err
 		}
@@ -184,16 +176,11 @@ func (l *wtLink) join(p []byte) []byte {
 }
 
 func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
-	u := e.url
-	host, port, err := net.SplitHostPort(e.hostPort())
+	port, err := net.DefaultResolver.LookupPort(ctx, "udp", e.port())
 	if err != nil {
 		return nil, err
 	}
-	portNum, err := net.DefaultResolver.LookupPort(ctx, "udp", port)
-	if err != nil {
-		return nil, err
-	}
-	addrs, err := b.opts.Resolve(ctx, host)
+	addrs, err := b.opts.Resolve(ctx, e.host)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +201,7 @@ func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
 	if p := e.pinging(); p == fastPings {
 		cfg.KeepAlivePeriod, cfg.MaxIdleTimeout = p.interval, p.timeout
 	}
-	qc, err := qt.Dial(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, uint16(portNum))), b.clientTLS(u, http3.NextProtoH3), cfg)
+	qc, err := qt.Dial(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, uint16(port))), b.clientTLS(e.url, http3.NextProtoH3), cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -233,10 +220,8 @@ func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { str.CancelRead(0); str.CancelWrite(0) })
-	hu := *u
-	hu.Scheme = "https"
 	req := &http.Request{
-		Method: http.MethodConnect, Proto: "webtransport", URL: &hu, Host: hu.Host, Header: b.requestHeader(e),
+		Method: http.MethodConnect, Proto: "webtransport", URL: e.url, Host: e.url.Host, Header: b.requestHeader(e),
 	}
 	if err := str.SendRequestHeader(req); err != nil {
 		return nil, err
@@ -256,7 +241,7 @@ func (b *Bind) dialH3(ctx context.Context, e *lane) (_ link, err error) {
 		dispose()
 	})
 	l.head = func(ctx context.Context) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, hu.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, e.url.String(), nil)
 		if err != nil {
 			return err
 		}

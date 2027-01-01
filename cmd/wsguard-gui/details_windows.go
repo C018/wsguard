@@ -140,7 +140,7 @@ func (w *window) buildDetails(name, text string, err error) {
 		v := &d.peers[i]
 		v.key = p.PublicKey
 		var peer rows
-		peer.add("公钥", base64Key(p.PublicKey))
+		peer.add("公钥", config.FormatKey(p.PublicKey))
 		if p.PresharedKey != "" {
 			peer.add("预共享密钥", "已启用")
 		}

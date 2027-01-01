@@ -2,10 +2,7 @@ package main
 
 import (
 	"bufio"
-	"crypto/ecdh"
 	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -56,10 +53,10 @@ func (w *wizard) pick(dir string) (string, error) {
 	// The machine's own configuration comes first.
 	own := func(f string) bool { b := filepath.Base(f); return b == "server.conf" || b == "client.conf" }
 	slices.SortStableFunc(files, func(a, b string) int {
-		switch {
-		case own(a) == own(b):
-			return strings.Compare(a, b)
-		case own(a):
+		if own(a) == own(b) {
+			return 0
+		}
+		if own(a) {
 			return -1
 		}
 		return 1
@@ -411,10 +408,10 @@ func (e *editor) clients() map[string]confFile {
 		}
 		c := newConfFile(string(b))
 		cfg, err := parse(c)
-		if err != nil || len(cfg.Peers) != 1 || keyText(cfg.Peers[0].PublicKey) != publicKey(e.cfg.PrivateKey) {
+		if err != nil || len(cfg.Peers) != 1 || cfg.Peers[0].PublicKey != config.PublicKey(e.cfg.PrivateKey) {
 			continue
 		}
-		if slices.ContainsFunc(e.cfg.Peers, func(p config.Peer) bool { return keyText(p.PublicKey) == publicKey(cfg.PrivateKey) }) {
+		if slices.ContainsFunc(e.cfg.Peers, func(p config.Peer) bool { return p.PublicKey == config.PublicKey(cfg.PrivateKey) }) {
 			out[filepath.Base(f)] = c
 		}
 	}
@@ -517,13 +514,7 @@ func (e *editor) pin(endpoint string) string {
 	if e.cfg.Listen == "" {
 		return "" // the certificate is the proxy's
 	}
-	abs := func(p string) string {
-		if filepath.IsAbs(p) {
-			return p
-		}
-		return filepath.Join(e.dir, p)
-	}
-	pin, err := pinFor(abs(e.cfg.Cert), abs(e.cfg.Key), firstHost(endpoint))
+	pin, err := pinFor(under(e.dir, e.cfg.Cert), under(e.dir, e.cfg.Key), firstHost(endpoint))
 	if err != nil {
 		e.err = err
 	}
@@ -580,7 +571,7 @@ func (e *editor) addClient() {
 			if s == publicKey(e.cfg.PrivateKey) {
 				return errors.New("这是服务端自己的公钥")
 			}
-			if slices.ContainsFunc(e.cfg.Peers, func(p config.Peer) bool { return keyText(p.PublicKey) == s }) {
+			if slices.ContainsFunc(e.cfg.Peers, func(p config.Peer) bool { return config.FormatKey(p.PublicKey) == s }) {
 				return errors.New("已经登记过")
 			}
 			return nil
@@ -621,19 +612,10 @@ func (e *editor) addClient() {
 }
 
 func (e *editor) used(a netip.Addr) bool {
-	for _, p := range e.cfg.Addresses {
-		if p.Addr() == a {
-			return true
-		}
-	}
-	for _, p := range e.cfg.Peers {
-		for _, r := range p.AllowedIPs {
-			if r.Contains(a) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(e.cfg.Addresses, func(p netip.Prefix) bool { return p.Addr() == a }) ||
+		slices.ContainsFunc(e.cfg.Peers, func(p config.Peer) bool {
+			return slices.ContainsFunc(p.AllowedIPs, func(r netip.Prefix) bool { return r.Contains(a) })
+		})
 }
 
 // freeAddress returns the first unused address of the tunnel, if there is one.
@@ -667,9 +649,9 @@ func (e *editor) removeClient() {
 	if e.err != nil || n == len(peers) {
 		return
 	}
-	pub, file := e.c.get(peers[n], "PublicKey"), ""
+	file := ""
 	for name, c := range e.clients() {
-		if cfg, err := parse(c); err == nil && publicKey(cfg.PrivateKey) == pub {
+		if cfg, err := parse(c); err == nil && config.PublicKey(cfg.PrivateKey) == e.cfg.Peers[n].PublicKey {
 			file = name
 		}
 	}
@@ -677,7 +659,7 @@ func (e *editor) removeClient() {
 	if file != "" {
 		question = "确定删除？它将无法再连接，" + file + " 也会一起删除 (y/N)"
 	}
-	if a := e.ask(question, "n", nil); e.err != nil || !strings.EqualFold(a, "y") && !strings.EqualFold(a, "yes") {
+	if !e.confirm(question) {
 		return
 	}
 	if file != "" {
@@ -689,21 +671,5 @@ func (e *editor) removeClient() {
 	e.stage()
 }
 
-// publicKey returns the base64 public key of a hex private key.
-func publicKey(priv string) string {
-	b, err := hex.DecodeString(priv)
-	if err != nil {
-		return ""
-	}
-	k, err := ecdh.X25519().NewPrivateKey(b)
-	if err != nil {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
-}
-
-// keyText returns a hex key in base64.
-func keyText(s string) string {
-	b, _ := hex.DecodeString(s)
-	return base64.StdEncoding.EncodeToString(b)
-}
+// publicKey returns the public key of a private one from a configuration, as in files.
+func publicKey(priv string) string { return config.FormatKey(config.PublicKey(priv)) }

@@ -194,6 +194,12 @@ func measure(ws []*window, size int, d time.Duration) (sample, error) {
 	return s, nil
 }
 
+// newBind adds the flags for both sides to o.
+func newBind(o httpbind.Options) *httpbind.Bind {
+	o.PerformanceProfile, o.BulkMbps = *performance, *bulkMbps
+	return httpbind.New(o)
+}
+
 // serveLoopback returns a server Bind on real sockets, a constructor for clients,
 // and the address to dial once the server Bind is open on the given port.
 func serveLoopback(ctx context.Context, via string) (server conn.Bind, client func() conn.Bind, target func(port uint16) string, err error) {
@@ -204,27 +210,16 @@ func serveLoopback(ctx context.Context, via string) (server conn.Bind, client fu
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var l net.Listener
-	var pc net.PacketConn
-	for range 20 { // the port must be free for both TCP and UDP
-		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			return nil, nil, nil, err
-		}
-		if pc, err = net.ListenPacket("udp", l.Addr().String()); err == nil {
-			break
-		}
-		l.Close()
-	}
+	l, pc, err := wgtest.Listen(0)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	b := httpbind.New(httpbind.Options{PerformanceProfile: *performance, BulkMbps: *bulkMbps})
+	b := newBind(httpbind.Options{})
 	go func() {
 		httpbind.Serve(ctx, l, pc, srvTLS, b)
 		pc.Close()
 	}()
-	opts := httpbind.Options{TLSConfig: cliTLS, Connections: *pool, PerformanceProfile: *performance, BulkMbps: *bulkMbps}
-	return b, func() conn.Bind { return httpbind.New(opts) },
+	return b, func() conn.Bind { return newBind(httpbind.Options{TLSConfig: cliTLS, Connections: *pool}) },
 		func(uint16) string { return fmt.Sprintf("%s://%s/", via, l.Addr()) }, nil
 }
 
@@ -350,10 +345,7 @@ func tunnelRun(via string, n, size int, d time.Duration) (sample, error) {
 	if err != nil {
 		return sample{}, err
 	}
-	sk, spub, err := wgtest.NewKey()
-	if err != nil {
-		return sample{}, err
-	}
+	sk, spub := wgtest.NewKey()
 	port := uint16(0)
 	if via == "udp" { // wireguard-go does not tell which port it was given
 		pc, err := net.ListenPacket("udp", ":0")
@@ -369,10 +361,7 @@ func tunnelRun(via string, n, size int, d time.Duration) (sample, error) {
 	clientCfgs := make([]string, n)
 	for i := range n {
 		windows[i] = newWindow(inFlight)
-		ck, cpub, err := wgtest.NewKey()
-		if err != nil {
-			return sample{}, err
-		}
+		ck, cpub := wgtest.NewKey()
 		serverCfg += fmt.Sprintf("public_key=%s\nallowed_ip=%s/32\n", cpub, clientAddr(i))
 		clientCfgs[i] = fmt.Sprintf("private_key=%s\npublic_key=%s\nallowed_ip=%s/32\nendpoint=%s\n",
 			ck, spub, wgtest.ServerIP, target(port))

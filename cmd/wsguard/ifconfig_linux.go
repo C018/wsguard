@@ -12,26 +12,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/K4NAgod/wsguard/internal/config"
-	"golang.zx2c4.com/wireguard/tun"
 )
-
-func createTUN(name string, cfg *config.Config) (tun.Device, error) {
-	return tun.CreateTUN(name, cfg.MTU)
-}
-
-// withNAT is for systems where configureInterface does not set up NAT.
-func withNAT(dev tun.Device, _ *config.Config) (tun.Device, error) { return dev, nil }
 
 func configureInterface(name string, cfg *config.Config, direct, around []netip.Prefix) (undo func(), err error) {
 	var undos []func()
-	undo = func() {
-		for i := len(undos) - 1; i >= 0; i-- {
-			undos[i]()
-		}
-	}
+	undo = func() { undoAll(undos) }
 	var addrs []netip.Prefix
 	for i, a := range cfg.Addresses {
 		if err := command("ip", "address", "add", a.String(), "dev", name); err != nil {
@@ -74,6 +63,18 @@ func configureInterface(name string, cfg *config.Config, direct, around []netip.
 	return undo, nil
 }
 
+// undoAll calls the functions, the last one first.
+func undoAll(undos []func()) {
+	for _, u := range slices.Backward(undos) {
+		u()
+	}
+}
+
+// families are the options of ip for the versions of IP.
+var families = []string{"-4", "-6"}
+
+func inFamily(f string, a netip.Addr) bool { return a.Is4() == (f == "-4") }
+
 func hasFamily(prefixes []netip.Prefix, a netip.Addr) bool {
 	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Addr().Is4() == a.Is4() })
 }
@@ -100,9 +101,9 @@ const (
 
 func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.PortRange) (stop func(), err error) {
 	table := strconv.Itoa(routeMark)
-	var families []string
-	for _, f := range []string{"-4", "-6"} {
-		is := func(p netip.Prefix) bool { return p.Addr().Is4() == (f == "-4") }
+	var used []string
+	for _, f := range families {
+		is := func(p netip.Prefix) bool { return inFamily(f, p.Addr()) }
 		own := slices.ContainsFunc(addrs, is)
 		var cmds [][]string
 		for _, r := range around {
@@ -121,7 +122,7 @@ func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.Po
 			continue
 		}
 		clearRules(f) // left over from a crash
-		families = append(families, f)
+		used = append(used, f)
 		cmds = append(cmds,
 			[]string{"rule", "add", "pref", strconv.Itoa(prefMark), "fwmark", table, "lookup", "main"},
 			[]string{"rule", "add", "pref", strconv.Itoa(prefMain), "lookup", "main", "suppress_prefixlength", "0"},
@@ -139,19 +140,17 @@ func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.Po
 
 	var undos []func()
 	stop = func() {
-		for _, f := range families {
+		for _, f := range used {
 			clearRules(f)
 		}
-		for _, u := range undos {
-			u()
-		}
+		undoAll(undos)
 	}
 	if err != nil {
 		return stop, err
 	}
 	s := sources{tunnel: name, have: map[netip.Addr]bool{}}
-	s.update(families)
-	for _, f := range families {
+	s.update(used)
+	for _, f := range used {
 		for _, p := range udpPorts {
 			if e := command("ip", f, "rule", "add", "pref", strconv.Itoa(prefFrom), "iif", "lo", "ipproto", "udp", "sport", p.String(), "lookup", "main"); e != nil {
 				log.Printf("warning: DirectUDPPorts %s: %v", p, e)
@@ -164,7 +163,7 @@ func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.Po
 		}
 	}
 	// Last, when all exceptions are in place.
-	for _, f := range families {
+	for _, f := range used {
 		if e := command("ip", f, "rule", "add", "pref", strconv.Itoa(prefTunnel), "lookup", table); e != nil {
 			if f == "-4" {
 				return stop, e
@@ -172,9 +171,9 @@ func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.Po
 			log.Printf("warning: %v", e)
 		}
 	}
-	done, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
 		for {
@@ -182,14 +181,14 @@ func routeAround(name string, addrs, around []netip.Prefix, udpPorts []config.Po
 			case <-done:
 				return
 			case <-t.C:
-				s.update(families)
+				s.update(used)
 			}
 		}
-	}()
+	})
 	clean := stop
 	return func() {
 		close(done)
-		<-finished
+		wg.Wait()
 		clean()
 	}, nil
 }
@@ -214,7 +213,7 @@ func markForwarded(family, name string, addrs []netip.Prefix) (stop func(), err 
 	reply := []string{"mangle", "PREROUTING", "!", "-i", name, "-m", "conntrack", "--ctstate", "DNAT", "--ctdir", "REPLY"}
 	nft := fmt.Sprintf("iifname != %q ct status dnat ct direction reply ", name)
 	for _, a := range addrs {
-		if a.Addr().Is4() != (family == "-4") {
+		if !inFamily(family, a.Addr()) {
 			continue
 		}
 		// Connections that came through the tunnel go back there.
@@ -297,7 +296,7 @@ func (s *sources) update(families []string) {
 	}
 	change := func(verb string, a netip.Addr) {
 		for _, f := range families {
-			if a.Is4() == (f == "-4") {
+			if inFamily(f, a) {
 				if err := command("ip", f, "rule", verb, "pref", strconv.Itoa(prefFrom), "from", a.String(), "lookup", "main"); err != nil {
 					log.Printf("warning: %v", err)
 				}
@@ -322,15 +321,11 @@ var procNet = "/proc/sys/net/" // changed by tests
 // enableNAT lets clients reach the internet with this machine's addresses.
 func enableNAT(name string, addrs []netip.Prefix) (stop func(), err error) {
 	var undos []func()
-	stop = func() {
-		for _, u := range undos {
-			u()
-		}
-	}
-	for _, f := range []string{"-4", "-6"} {
+	stop = func() { undoAll(undos) }
+	for _, f := range families {
 		var subnets []string
 		for _, a := range addrs {
-			if a.Addr().Is4() == (f == "-4") {
+			if inFamily(f, a.Addr()) {
 				subnets = append(subnets, a.Masked().String())
 			}
 		}

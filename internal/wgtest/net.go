@@ -2,22 +2,16 @@ package wgtest
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
 
+	"github.com/K4NAgod/wsguard/internal/netstack"
 	"golang.zx2c4.com/wireguard/tun"
-	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
-	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
-	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
 // Net is a host with one address behind an in-memory TUN device. It stands in for
@@ -29,60 +23,36 @@ type Net struct {
 
 // NewTUN returns a TUN device and the host with address ip on its other side.
 func NewTUN(ip netip.Addr, mtu int) (tun.Device, *Net, error) {
-	s := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
-		HandleLocal:        true,
-	})
-	sack := tcpip.TCPSACKEnabled(true)
-	recovery := tcpip.TCPRecovery(0) // RACK can hang, see package usernat
-	// Windows grow as on Linux; gVisor's defaults would limit long paths.
-	moderate := tcpip.TCPModerateReceiveBufferOption(true)
-	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
-	snd := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 6 << 20}
-	for _, opt := range []tcpip.SettableTransportProtocolOption{&sack, &recovery, &moderate, &rcv, &snd} {
-		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, opt); err != nil {
-			return nil, nil, fmt.Errorf("tcp option: %v", err)
-		}
-	}
 	ep := channel.New(1024, uint32(mtu), "")
-	if err := s.CreateNIC(1, ep); err != nil {
-		return nil, nil, fmt.Errorf("create NIC: %v", err)
+	s, err := netstack.New(ep)
+	if err == nil {
+		err = netstack.AddAddress(s, ip)
 	}
-	proto, all := ipv4.ProtocolNumber, header.IPv4EmptySubnet
-	if ip.Is6() {
-		proto, all = ipv6.ProtocolNumber, header.IPv6EmptySubnet
+	if err != nil {
+		return nil, nil, err
 	}
-	addr := tcpip.ProtocolAddress{Protocol: proto, AddressWithPrefix: netip.PrefixFrom(ip, ip.BitLen())}
-	if err := s.AddProtocolAddress(1, addr, stack.AddressProperties{}); err != nil {
-		return nil, nil, fmt.Errorf("add address: %v", err)
-	}
-	s.AddRoute(tcpip.Route{Destination: all, NIC: 1})
-
 	d := &memTUN{ep: ep, stack: s, mtu: mtu, events: make(chan tun.Event, 1)}
 	d.ctx, d.cancel = context.WithCancel(context.Background())
 	d.events <- tun.EventUp
-	return d, &Net{s, proto}, nil
-}
-
-func full(ap netip.AddrPort) *tcpip.FullAddress {
-	return &tcpip.FullAddress{NIC: 1, Addr: ap.Addr(), Port: ap.Port()}
+	return d, &Net{s, netstack.Protocol(ip)}, nil
 }
 
 func (n *Net) DialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	return gonet.DialContextTCP(ctx, n.stack, *full(to), n.proto)
+	return gonet.DialContextTCP(ctx, n.stack, netstack.FullAddress(to), n.proto)
 }
 
 func (n *Net) ListenTCP(at netip.AddrPort) (net.Listener, error) {
-	return gonet.ListenTCP(n.stack, *full(at), n.proto)
+	return gonet.ListenTCP(n.stack, netstack.FullAddress(at), n.proto)
 }
 
 func (n *Net) DialUDP(to netip.AddrPort) (*gonet.UDPConn, error) {
-	return gonet.DialUDP(n.stack, nil, full(to), n.proto)
+	a := netstack.FullAddress(to)
+	return gonet.DialUDP(n.stack, nil, &a, n.proto)
 }
 
 func (n *Net) ListenUDP(at netip.AddrPort) (*gonet.UDPConn, error) {
-	return gonet.DialUDP(n.stack, full(at), nil, n.proto)
+	a := netstack.FullAddress(at)
+	return gonet.DialUDP(n.stack, &a, nil, n.proto)
 }
 
 type memTUN struct {
@@ -114,13 +84,7 @@ func (d *memTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 
 func (d *memTUN) Write(bufs [][]byte, offset int) (int, error) {
 	for _, b := range bufs {
-		proto := ipv4.ProtocolNumber
-		if b[offset]>>4 == 6 {
-			proto = ipv6.ProtocolNumber
-		}
-		pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(b[offset:])})
-		d.ep.InjectInbound(proto, pkb)
-		pkb.DecRef()
+		netstack.Inject(d.ep, b[offset:])
 	}
 	return len(bufs), nil
 }
@@ -128,7 +92,7 @@ func (d *memTUN) Write(bufs [][]byte, offset int) (int, error) {
 // Close is called once, by the WireGuard device.
 func (d *memTUN) Close() error {
 	d.cancel()
-	d.stack.RemoveNIC(1)
+	d.stack.RemoveNIC(netstack.NIC)
 	d.stack.Close()
 	d.ep.Close()
 	close(d.events)

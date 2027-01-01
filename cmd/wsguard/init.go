@@ -2,11 +2,10 @@ package main
 
 import (
 	"bufio"
-	"crypto/ecdh"
+	"cmp"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -230,12 +229,8 @@ func (w *wizard) askDNS() string {
 		if s == "-" {
 			return nil
 		}
-		for _, a := range strings.Split(s, ",") {
-			if _, err := netip.ParseAddr(strings.TrimSpace(a)); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := config.ParseAddrs(s)
+		return err
 	})
 	if dns == "-" {
 		return ""
@@ -416,7 +411,7 @@ func (w *wizard) readClient(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n")
+	text := config.Normalize(string(b))
 	c, err := config.Parse(strings.NewReader(text))
 	if err != nil {
 		return "", err
@@ -462,13 +457,8 @@ func (w *wizard) enterClient() {
 		priv, mine = newKeyPair()
 		w.notes = append(w.notes, fmt.Sprintf("服务端必须登记这台机器，否则握手会失败：在服务器上运行 wsguard config，选“添加客户端”并填写下面的公钥和地址；\n或在服务端配置的末尾加入这几行。之后重启服务端。\n[Peer]\nPublicKey = %s\nAllowedIPs = %s", mine, strings.Join(singles, ", ")))
 	} else {
-		b, _ := base64.StdEncoding.DecodeString(priv)
-		k, err := ecdh.X25519().NewPrivateKey(b)
-		if err != nil {
-			w.err = err
-			return
-		}
-		mine = base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+		key, _ := config.ParseKey(priv) // checked above
+		mine = publicKey(key)
 		w.notes = append(w.notes, "本机公钥是 "+mine+"，应与服务端登记的一致。")
 	}
 	w.files[clientFile] = clientConf(priv, addrs, token, pin, dns, pub, psk, allowed, endpoint)
@@ -512,12 +502,8 @@ func (w *wizard) save() error {
 	slices.Sort(exist)
 	if len(exist) > 0 {
 		w.say("\n%s 中已有：%s", w.dir, strings.Join(exist, "、"))
-		a := w.ask("覆盖它们？旧的密钥将无法恢复 (y/N)", "n", nil)
-		if w.err != nil {
-			return w.err
-		}
-		if !strings.EqualFold(a, "y") && !strings.EqualFold(a, "yes") {
-			return errors.New("已取消，没有写入任何文件")
+		if !w.confirm("覆盖它们？旧的密钥将无法恢复 (y/N)") {
+			return cmp.Or(w.err, errors.New("已取消，没有写入任何文件"))
 		}
 	}
 	if err := os.MkdirAll(w.dir, 0o700); err != nil {
@@ -605,6 +591,11 @@ func (w *wizard) ask(question, def string, check func(string) error) string {
 	return def
 }
 
+func (w *wizard) confirm(question string) bool {
+	a := w.ask(question, "n", nil)
+	return w.err == nil && (strings.EqualFold(a, "y") || strings.EqualFold(a, "yes"))
+}
+
 // choose returns the index of the chosen option; the first is the default.
 func (w *wizard) choose(question string, options ...string) int {
 	return w.chooseOr(0, question, options...)
@@ -658,17 +649,14 @@ func checkEndpoint(s string) error {
 }
 
 func checkKey(s string) error {
-	if b, err := base64.StdEncoding.DecodeString(s); err != nil || len(b) != 32 {
+	if _, err := config.ParseKey(s); err != nil {
 		return errors.New("应为 44 个字符的 base64 密钥")
 	}
 	return nil
 }
 
-// newKeyPair returns WireGuard keys in base64.
+// newKeyPair returns new keys as in files.
 func newKeyPair() (priv, pub string) {
-	k, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		panic(err) // rand.Reader never fails
-	}
-	return base64.StdEncoding.EncodeToString(k.Bytes()), base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+	k := config.NewKey()
+	return config.FormatKey(k), publicKey(k)
 }

@@ -3,12 +3,10 @@
 package wgtest
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/netip"
 
+	"github.com/K4NAgod/wsguard/internal/config"
 	"github.com/K4NAgod/wsguard/internal/flow"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -28,15 +26,10 @@ type Pair struct {
 
 // NewPair brings up two peers with fresh keys. Only the client has an endpoint.
 func NewPair(serverBind, clientBind conn.Bind, endpoint string, mtu int) (*Pair, error) {
-	sk, spub, err := NewKey()
-	if err != nil {
-		return nil, err
-	}
-	ck, cpub, err := NewKey()
-	if err != nil {
-		return nil, err
-	}
+	sk, spub := NewKey()
+	ck, cpub := NewKey()
 	p := &Pair{}
+	var err error
 	p.Server, p.ServerDev, err = up(ServerIP, serverBind, mtu, "server", fmt.Sprintf(
 		"private_key=%s\nlisten_port=51820\npublic_key=%s\nallowed_ip=%s/32\n", sk, cpub, ClientIP))
 	if err != nil {
@@ -76,10 +69,7 @@ func up(ip netip.Addr, b conn.Bind, mtu int, name, cfg string) (*Net, *device.De
 }
 
 // NewKey returns a new key pair in hex.
-func NewKey() (priv, pub string, err error) {
-	k, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return "", "", err
-	}
-	return hex.EncodeToString(k.Bytes()), hex.EncodeToString(k.PublicKey().Bytes()), nil
+func NewKey() (priv, pub string) {
+	priv = config.NewKey()
+	return priv, config.PublicKey(priv)
 }

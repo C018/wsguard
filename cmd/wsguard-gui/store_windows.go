@@ -45,10 +45,9 @@ func (s store) list() (names []string, err error) {
 
 func (s store) read(name string) (string, error) { return readText(s.path(name)) }
 
-// readText returns a file without a byte order mark and carriage returns.
 func readText(file string) (string, error) {
 	b, err := os.ReadFile(file)
-	return strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n"), err
+	return config.Normalize(string(b)), err
 }
 
 // write saves a configuration under name, and removes the one called old, if that

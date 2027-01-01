@@ -10,15 +10,12 @@ import (
 	"net/netip"
 	"time"
 
-	"gvisor.dev/gvisor/pkg/buffer"
+	"github.com/K4NAgod/wsguard/internal/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
 const mtu = 1500
@@ -61,38 +58,17 @@ func NewPair(ctx context.Context, a, b netip.Addr, c Config) (*Host, *Host, erro
 }
 
 func newHost(ip netip.Addr, rack bool) (*Host, error) {
-	s := stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
-	})
-	sack := tcpip.TCPSACKEnabled(true)
-	recovery := tcpip.TCPRecovery(0)
+	var opts []tcpip.SettableTransportProtocolOption
 	if rack {
-		recovery = tcpip.TCPRACKLossDetection
+		recovery := tcpip.TCPRACKLossDetection
+		opts = append(opts, &recovery)
 	}
-	// Windows grow as on Linux; gVisor's defaults would limit long paths.
-	moderate := tcpip.TCPModerateReceiveBufferOption(true)
-	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
-	snd := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 6 << 20}
-	for _, opt := range []tcpip.SettableTransportProtocolOption{&sack, &recovery, &moderate, &rcv, &snd} {
-		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, opt); err != nil {
-			return nil, fmt.Errorf("tcp option: %v", err)
-		}
+	h := &Host{IP: ip, ep: channel.New(4096, mtu, "")}
+	var err error
+	if h.Stack, err = netstack.New(h.ep, opts...); err != nil {
+		return nil, err
 	}
-	h := &Host{IP: ip, Stack: s, ep: channel.New(4096, mtu, "")}
-	if err := s.CreateNIC(1, h.ep); err != nil {
-		return nil, fmt.Errorf("create NIC: %v", err)
-	}
-	addr := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: netip.PrefixFrom(ip, 32)}
-	if err := s.AddProtocolAddress(1, addr, stack.AddressProperties{}); err != nil {
-		return nil, fmt.Errorf("add address: %v", err)
-	}
-	s.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
-	return h, nil
-}
-
-func full(ap netip.AddrPort) tcpip.FullAddress {
-	return tcpip.FullAddress{NIC: 1, Addr: ap.Addr(), Port: ap.Port()}
+	return h, netstack.AddAddress(h.Stack, ip)
 }
 
 // DialContext dials TCP; its signature suits http.Transport.
@@ -101,7 +77,7 @@ func (h *Host) DialContext(ctx context.Context, _, addr string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	nc, err := gonet.DialContextTCP(ctx, h.Stack, full(ap), ipv4.ProtocolNumber)
+	nc, err := gonet.DialContextTCP(ctx, h.Stack, netstack.FullAddress(ap), ipv4.ProtocolNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +85,7 @@ func (h *Host) DialContext(ctx context.Context, _, addr string) (net.Conn, error
 }
 
 func (h *Host) ListenTCP(port uint16) (net.Listener, error) {
-	l, err := gonet.ListenTCP(h.Stack, full(netip.AddrPortFrom(h.IP, port)), ipv4.ProtocolNumber)
+	l, err := gonet.ListenTCP(h.Stack, netstack.FullAddress(netip.AddrPortFrom(h.IP, port)), ipv4.ProtocolNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +99,7 @@ func (h *Host) ListenUDP(port uint16) (net.PacketConn, error) {
 	if err := h.Stack.SetOption(opt); err != nil {
 		return nil, fmt.Errorf("udp buffer: %v", err)
 	}
-	la := full(netip.AddrPortFrom(h.IP, port))
+	la := netstack.FullAddress(netip.AddrPortFrom(h.IP, port))
 	return gonet.DialUDP(h.Stack, &la, nil, ipv4.ProtocolNumber)
 }
 
@@ -138,9 +114,7 @@ func pipe(ctx context.Context, from *Host, to *channel.Endpoint, c Config, rng *
 	go func() {
 		for p := range q {
 			time.Sleep(time.Until(p.at))
-			pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p.data)})
-			to.InjectInbound(ipv4.ProtocolNumber, pkb)
-			pkb.DecRef()
+			netstack.Inject(to, p.data)
 		}
 	}()
 

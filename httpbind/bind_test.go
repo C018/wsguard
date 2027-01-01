@@ -40,20 +40,7 @@ func newServer(t *testing.T, cfg *tls.Config, opts httpbind.Options) *server {
 
 func (s *server) start() {
 	s.t.Helper()
-	var ln net.Listener
-	var pc net.PacketConn
-	var err error
-	for range 20 { // the port must be free for both TCP and UDP
-		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port)); err != nil {
-			time.Sleep(50 * time.Millisecond)
-			continue
-		}
-		if pc, err = net.ListenPacket("udp", ln.Addr().String()); err == nil {
-			break
-		}
-		ln.Close()
-		time.Sleep(50 * time.Millisecond)
-	}
+	ln, pc, err := wgtest.Listen(s.port)
 	if err != nil {
 		s.t.Fatal(err)
 	}

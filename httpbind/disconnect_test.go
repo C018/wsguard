@@ -1,12 +1,12 @@
 package httpbind
 
 import (
-	"net"
 	"net/url"
 	"testing"
 	"time"
 
 	"github.com/K4NAgod/wsguard/internal/selfcert"
+	"github.com/K4NAgod/wsguard/internal/wgtest"
 	"golang.zx2c4.com/wireguard/conn"
 )
 
@@ -17,13 +17,9 @@ func TestDisconnectWhileSending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, pc, err := wgtest.Listen(0)
 	if err != nil {
 		t.Fatal(err)
-	}
-	pc, err := net.ListenPacket("udp", ln.Addr().String())
-	if err != nil {
-		t.Skip(err)
 	}
 	server, client := New(Options{}), New(Options{TLSConfig: cliTLS})
 	recv, _, err := server.Open(0)
@@ -41,7 +37,7 @@ func TestDisconnectWhileSending(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := l.send(t.Context(), []datagram{copyDatagram(message(100, 1))}); err != nil {
+				if err := l.send([]datagram{copyDatagram(message(100, 1))}); err != nil {
 					t.Fatal(err)
 				}
 				eps := make([]conn.Endpoint, 1)
@@ -50,7 +46,7 @@ func TestDisconnectWhileSending(t *testing.T) {
 				}
 				go func() {
 					for range 5 {
-						l.recv(t.Context())
+						l.recv()
 					}
 					l.close()
 				}()

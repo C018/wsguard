@@ -20,7 +20,7 @@ func TestSmoothWriter(t *testing.T) {
 		send := func() {
 			t.Helper()
 			<-q.ready
-			if err := w.sendQueued(t.Context()); err != nil {
+			if err := w.sendQueued(); err != nil {
 				t.Fatal(err)
 			}
 			for _, d := range w.batch[:cap(w.batch)] {

@@ -61,7 +61,7 @@ func TestH1Writer(t *testing.T) {
 			}
 			r.frame.Reset()
 			r.writes = 0
-			if err := l.send(t.Context(), batch); err != nil {
+			if err := l.send(batch); err != nil {
 				t.Fatal(err)
 			}
 			for _, d := range batch {
@@ -110,7 +110,7 @@ func BenchmarkH1Batch(b *testing.B) {
 				}
 				for len(queues.data.ready) > 0 {
 					<-queues.data.ready
-					if err := w.sendQueued(b.Context()); err != nil {
+					if err := w.sendQueued(); err != nil {
 						b.Fatal(err)
 					}
 				}

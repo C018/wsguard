@@ -41,16 +41,18 @@ func TestBehindReverseProxy(t *testing.T) {
 				t.Fatal(err)
 			}
 			rp := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: back.Addr().String()})
-			front := httptest.NewUnstartedServer(rp)
-			front.TLS = srvTLS.Clone()
-			front.EnableHTTP2 = true
-			front.StartTLS()
-			defer front.Close()
-			pc, err := net.ListenPacket("udp", front.Listener.Addr().String())
+			ln, pc, err := wgtest.Listen(0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer pc.Close()
+			front := httptest.NewUnstartedServer(rp)
+			front.Listener.Close()
+			front.Listener = ln
+			front.TLS = srvTLS.Clone()
+			front.EnableHTTP2 = true
+			front.StartTLS()
+			defer front.Close()
 			h3 := &http3.Server{Handler: rp, TLSConfig: http3.ConfigureTLSConfig(srvTLS.Clone())}
 			defer h3.Close()
 			go h3.Serve(pc)

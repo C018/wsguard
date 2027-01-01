@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -65,13 +63,6 @@ func readStats(c net.Conn) (*stats, error) {
 		}
 	}
 	return s, sc.Err()
-}
-
-// base64Key turns a key from the form that the configuration parser and the tunnel
-// use into the one that people see.
-func base64Key(hexKey string) string {
-	b, _ := hex.DecodeString(hexKey)
-	return base64.StdEncoding.EncodeToString(b)
 }
 
 func formatBytes(n uint64) string {

@@ -218,15 +218,13 @@ func emulate(transport string, loss float64, seed uint64) (result, error) {
 		if err != nil {
 			return result{}, err
 		}
-		b := httpbind.New(httpbind.Options{PerformanceProfile: *performance, BulkMbps: *bulkMbps})
+		b := newBind(httpbind.Options{})
 		go httpbind.Serve(ctx, l, pc, srvTLS, b)
-		sb, cb = b, httpbind.New(httpbind.Options{
-			TLSConfig:          cliTLS,
-			PerformanceProfile: *performance,
-			BulkMbps:           *bulkMbps,
-			Connections:        *pool,
-			DialTCP:            client.DialContext,
-			ListenUDP:          func(netip.Addr) (net.PacketConn, error) { return client.ListenUDP(0) },
+		sb, cb = b, newBind(httpbind.Options{
+			TLSConfig:   cliTLS,
+			Connections: *pool,
+			DialTCP:     client.DialContext,
+			ListenUDP:   func(netip.Addr) (net.PacketConn, error) { return client.ListenUDP(0) },
 		})
 		endpoint = fmt.Sprintf("%s://%s/", transport, underServer)
 	}

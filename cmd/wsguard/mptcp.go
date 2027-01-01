@@ -5,14 +5,14 @@ import (
 	"log"
 	"net"
 	"sync"
-)
 
-type dialFunc = func(ctx context.Context, network, address string) (net.Conn, error)
+	"github.com/K4NAgod/wsguard/httpbind"
+)
 
 // logMultipath makes dial tell in the log whether its connections use Multipath TCP:
 // for each address the first time, and when that changes. Go only asks for it. They
 // are plain TCP if either system does not have it, or a proxy in between.
-func logMultipath(dial dialFunc) dialFunc {
+func logMultipath(dial httpbind.DialFunc) httpbind.DialFunc {
 	var mu sync.Mutex
 	last := map[string]bool{}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {

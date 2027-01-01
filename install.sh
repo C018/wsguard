@@ -238,6 +238,7 @@ build() {
 }
 
 installed() { [ -x "$bindir/wsguard" ]; }
+need_installed() { installed || die '还没有安装 wsguard。'; }
 
 # 旧版程序没有 version 命令，只会输出用法。
 current_version() {
@@ -345,7 +346,7 @@ has_conf() {
 conf_sum() { cat "$confdir"/*.conf "$confdir"/*.pem 2>/dev/null | cksum; }
 
 need_tool() {
-	installed || die '还没有安装 wsguard。'
+	need_installed
 	"$bindir/wsguard" version >/dev/null 2>&1 || die '已安装的是旧版程序，请先更新。'
 }
 
@@ -402,6 +403,16 @@ svc_running() {
 	procd) ubus call service list '{"name":"wsguard"}' 2>/dev/null | grep -q '"running": true' ;;
 	*) quiet "$unit" status ;;
 	esac
+}
+
+svc_state() {
+	if ! svc_installed; then
+		echo 未注册
+	elif svc_running; then
+		echo 运行中
+	else
+		echo 未运行
+	fi
 }
 
 svc_log() {
@@ -553,7 +564,7 @@ EOF
 
 do_service() {
 	is_root || die '注册系统服务需要 root。'
-	installed || die '还没有安装 wsguard。'
+	need_installed
 	[ -n "$init" ] || die "没有找到支持的服务管理器（systemd、OpenRC、procd、SysV）。可手动运行：$bindir/wsguard up 配置文件"
 	has_conf || die "$confdir 中没有配置，请先生成配置。"
 	if [ -e "$unit" ] && ! svc_installed; then die "$unit 已存在，而且不是本脚本创建的，请先处理它。"; fi
@@ -655,15 +666,14 @@ do_uninstall() {
 }
 
 do_status() {
-	installed || die '还没有安装 wsguard。'
+	need_installed
 	say "程序：$bindir/wsguard（版本 $(current_version)）"
 	say "配置：$confdir"
 	if ! svc_installed; then
-		say '服务：未注册'
+		say "服务：$(svc_state)"
 		return
 	fi
-	if svc_running; then s=运行中; else s=未运行; fi
-	say "服务：$s（$init，$(svc_conf)）"
+	say "服务：$(svc_state)（$init，$(svc_conf)）"
 	say '最近的日志：'
 	svc_log 20
 }
@@ -689,13 +699,9 @@ do_install() {
 
 menu() {
 	while :; do
-		s=未注册
-		if svc_installed; then
-			if svc_running; then s=运行中; else s=未运行; fi
-		fi
 		cat >/dev/tty <<EOF
 
-wsguard 管理    版本：$(current_version)    服务：$s
+wsguard 管理    版本：$(current_version)    服务：$(svc_state)
   1) 更新程序
   2) 修改配置
   3) 重新生成配置
@@ -796,10 +802,7 @@ main() {
 	fi
 	case ${command:-install} in
 	install) do_install ;;
-	update)
-		installed || die '还没有安装 wsguard。'
-		install_program
-		;;
+	update) need_installed; install_program ;;
 	config) do_config ;;
 	service) do_service ;;
 	start | restart) need_service; svc_start "$command" || die '服务没有正常运行。' ;;

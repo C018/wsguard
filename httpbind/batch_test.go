@@ -29,7 +29,7 @@ type fakeLink struct {
 	batches [][]int // sizes
 }
 
-func (l *fakeLink) send(_ context.Context, batch []datagram) error {
+func (l *fakeLink) send(batch []datagram) error {
 	var sizes []int
 	for _, d := range batch {
 		sizes = append(sizes, d.n)
@@ -64,7 +64,7 @@ func TestSendOrder(t *testing.T) {
 	w := lane.writer(b.opts, l)
 	for len(lane.data.ready) > 0 {
 		<-lane.data.ready
-		if err := w.sendQueued(t.Context()); err != nil {
+		if err := w.sendQueued(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -179,11 +179,11 @@ func testOldServer(t *testing.T, protocols ...string) {
 	}
 	defer l.close()
 	want := [][]byte{message(1312, 1), message(96, 2)}
-	if err := l.send(ctx, []datagram{copyDatagram(want[0]), copyDatagram(want[1])}); err != nil {
+	if err := l.send([]datagram{copyDatagram(want[0]), copyDatagram(want[1])}); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range want {
-		d, err := l.recv(ctx)
+		d, err := l.recv()
 		if err != nil {
 			t.Fatal(err)
 		}

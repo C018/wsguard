@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/K4NAgod/wsguard/internal/netstack"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -31,7 +32,7 @@ import (
 )
 
 const (
-	nic         = 1
+	nic         = netstack.NIC
 	dialTimeout = 15 * time.Second
 	maxDials    = 1024 // TCP connections being opened
 	maxFlows    = 4096 // UDP sockets
@@ -115,31 +116,17 @@ func start(dev tun.Device, opts Options, change func(*nat)) (*nat, error) {
 }
 
 func (n *nat) setup(mtu uint32) error {
-	n.stack = stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
-	})
-	sack := tcpip.TCPSACKEnabled(true)
-	// gVisor's default, RACK, is faster but can hang: when the last data is lost and
-	// a FIN is sent as the tail loss probe, it stops all retransmission timers.
-	recovery := tcpip.TCPRecovery(0)
+	n.ep = channel.New(1024, mtu, "")
+	n.ep.AddNotify(n)
 	// While gVisor recovers from losses it can measure round trips that are far too
 	// long, and would then wait many seconds before it sends a packet again. With
 	// these a connection still survives four minutes without any answer.
 	maxRTO, retries := tcpip.TCPMaxRTOOption(2*time.Second), tcpip.TCPMaxRetriesOption(120)
-	moderate := tcpip.TCPModerateReceiveBufferOption(true)
-	rcv := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
-	snd := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 6 << 20}
-	for _, o := range []tcpip.SettableTransportProtocolOption{&sack, &recovery, &maxRTO, &retries, &moderate, &rcv, &snd} {
-		if err := n.stack.SetTransportProtocolOption(tcp.ProtocolNumber, o); err != nil {
-			return fmt.Errorf("TCP option: %v", err)
-		}
+	s, err := netstack.New(n.ep, &maxRTO, &retries)
+	if err != nil {
+		return err
 	}
-	n.ep = channel.New(1024, mtu, "")
-	n.ep.AddNotify(n)
-	if err := n.stack.CreateNIC(nic, n.ep); err != nil {
-		return fmt.Errorf("create NIC: %v", err)
-	}
+	n.stack = s
 	// Take packets for any address, and answer with that address.
 	if err := n.stack.SetPromiscuousMode(nic, true); err != nil {
 		return fmt.Errorf("promiscuous mode: %v", err)
@@ -147,8 +134,6 @@ func (n *nat) setup(mtu uint32) error {
 	if err := n.stack.SetSpoofing(nic, true); err != nil {
 		return fmt.Errorf("spoofing: %v", err)
 	}
-	n.stack.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: nic})
-	n.stack.AddRoute(tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: nic})
 	n.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(n.stack, 0, maxDials, n.handleTCP).HandlePacket)
 	n.stack.SetTransportProtocolHandler(udp.ProtocolNumber, n.handleUDP)
 	return nil
@@ -260,13 +245,7 @@ func (n *nat) Write(bufs [][]byte, offset int) (int, error) {
 			n.ping(p, dst)
 			continue
 		}
-		proto := ipv4.ProtocolNumber
-		if dst.Is6() {
-			proto = ipv6.ProtocolNumber
-		}
-		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
-		n.ep.InjectInbound(proto, pkt)
-		pkt.DecRef()
+		netstack.Inject(n.ep, p)
 	}
 	if len(device) > 0 {
 		if _, err := n.Device.Write(device, offset); err != nil {

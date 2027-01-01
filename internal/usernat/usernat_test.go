@@ -451,8 +451,8 @@ func TestWireGuard(t *testing.T) {
 	}
 	wgPort := pc.LocalAddr().(*net.UDPAddr).Port
 	pc.Close()
-	sk, spub, _ := wgtest.NewKey()
-	ck, cpub, _ := wgtest.NewKey()
+	sk, spub := wgtest.NewKey()
+	ck, cpub := wgtest.NewKey()
 	up := func(d tun.Device, cfg string) {
 		dev := device.NewDevice(d, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 		t.Cleanup(dev.Close)

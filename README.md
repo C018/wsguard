@@ -370,9 +370,9 @@ WSL2（Ryzen 9 7845HX）单核，5 次的中位数。HTTP/1.1 服务端每次从
 
 | 模式 | 每 11 个包耗时（ns） | 分配字节数 | 写入次数 |
 |---|---:|---:|---:|
-| `standard` | 2674 | 280 | 1 |
-| `efficient` | 2506 | 280 | 1 |
-| `smooth` | 3309 | 560 | 2 |
+| `standard` | 2129 | 0 | 1 |
+| `efficient` | 1839 | 0 | 1 |
+| `smooth` | 2120 | 0 | 2 |
 
 第二条命令可替换模式比较满载延迟。使用 `smooth` 时还可加 `-bulk-mbps 32` 比较控制发送节奏的效果。
 
@@ -404,6 +404,8 @@ go run ./cmd/bench -loopback -seeds 5 -t 500ms
 | `cmd/bench/` | 性能测试，在进程内完成，不需要特权 |
 | `internal/usernat/` | Windows 服务端的用户态 NAT，基于 gVisor |
 | `internal/netem/` | 模拟限速、延迟和丢包的链路，基于 gVisor |
+| `internal/netstack/` | 创建进程内的 TCP/IP 协议栈，供上面两个包和测试使用 |
+| `internal/config/` | 读取配置文件和密钥 |
 
 - 测试：`go test ./...`。升级 Go 或依赖后务必重新运行，因为有两处依赖标准库的内部行为：Go 的 HTTP/2 服务端默认关闭扩展 CONNECT，由 `httpbind/internal/xconnect` 在初始化时打开，对整个进程生效；标准客户端发不出这种请求，所以 h2 客户端是自己实现的（`httpbind/h2client.go`）。
 - 遵循的标准：WebSocket 为 RFC 6455 和 RFC 8441，HTTP/3 为 WebTransport 数据报（不支持 WebTransport 流）。

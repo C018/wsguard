@@ -146,15 +146,14 @@ func withTarget(ctx context.Context, t *target) context.Context {
 	return context.WithValue(ctx, targetKey{}, t)
 }
 
-// dialTarget makes dial respect the target in its context.
-func dialTarget(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		t, _ := ctx.Value(targetKey{}).(*target)
-		if t == nil {
-			return dial(ctx, network, addr)
+// dialTarget makes dial respect the target in its context, and tunes the connection.
+func dialTarget(dial DialFunc) DialFunc {
+	return func(ctx context.Context, network, addr string) (c net.Conn, err error) {
+		t, ok := ctx.Value(targetKey{}).(*target)
+		if !ok {
+			t = &target{}
 		}
-		var c net.Conn
-		err := errors.ErrUnsupported
+		err = errors.ErrUnsupported
 		if _, port, e := net.SplitHostPort(addr); e == nil && t.addr.IsValid() {
 			short, cancel := context.WithTimeout(ctx, targetTimeout)
 			c, err = dial(short, network, net.JoinHostPort(t.addr.String(), port))
@@ -164,6 +163,7 @@ func dialTarget(dial func(ctx context.Context, network, addr string) (net.Conn, 
 			c, err = dial(ctx, network, addr)
 		}
 		if err == nil {
+			tuneTCP(c)
 			remote, _ := netip.ParseAddrPort(c.RemoteAddr().String())
 			t.addr = remote.Addr().Unmap()
 		}

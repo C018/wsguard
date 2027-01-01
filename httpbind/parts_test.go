@@ -43,7 +43,7 @@ func TestParts(t *testing.T) {
 		t.Helper()
 		for _, n := range sizes {
 			d := copyDatagram(message(n, byte(n)))
-			if err := l.send(t.Context(), []datagram{d}); err != nil {
+			if err := l.send([]datagram{d}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -51,7 +51,7 @@ func TestParts(t *testing.T) {
 	expect := func(sizes ...int) {
 		t.Helper()
 		for _, n := range sizes {
-			d, err := l.recv(t.Context())
+			d, err := l.recv()
 			if err != nil {
 				t.Fatalf("want %d bytes: %v", n, err)
 			}
@@ -59,7 +59,7 @@ func TestParts(t *testing.T) {
 				t.Errorf("got %d bytes, want %d", d.n, n)
 			}
 		}
-		if d, err := l.recv(t.Context()); err != io.EOF {
+		if d, err := l.recv(); err != io.EOF {
 			t.Errorf("got another %d bytes, %v", d.n, err)
 		}
 	}

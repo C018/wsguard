@@ -111,7 +111,7 @@ func openH2Stream(ctx context.Context, nc net.Conn, authority, path string, head
 	}
 	for {
 		h, err := s.next()
-		if se := (http2.StreamError{}); errors.As(err, &se) {
+		if _, ok := errors.AsType[http2.StreamError](err); ok {
 			return nil, nil, fmt.Errorf("%w: %w", errNoH2WebSocket, err)
 		}
 		if err != nil {

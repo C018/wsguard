@@ -2,9 +2,12 @@ package httpbind
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"time"
 )
 
@@ -32,11 +35,52 @@ type session struct {
 func (e *lane) start(g *generation, l link) *session {
 	s := &session{link: l}
 	s.ctx, s.cancel = context.WithCancel(g.ctx)
+	context.AfterFunc(s.ctx, l.close)
 	go func() {
 		defer s.cancel()
 		readLoop(s.ctx, l, g, e.endpoint)
 	}()
+	if l.mode() != modeH3 { // QUIC does this by itself
+		go s.keepAlive(e.pinging())
+	}
 	return s
+}
+
+// pinging is how a client finds out that a connection is dead.
+type pinging struct{ interval, timeout time.Duration }
+
+var (
+	// slowPings are below the 60s and 100s idle limits common in proxies.
+	slowPings = pinging{25 * time.Second, writeTimeout}
+	// fastPings are for a client that has another entrance to turn to.
+	fastPings = pinging{time.Second, 3 * time.Second}
+)
+
+func (e *endpoint) pinging() pinging {
+	if len(e.entrances) > 1 {
+		return fastPings
+	}
+	return slowPings
+}
+
+// keepAlive detects dead paths and keeps idle connections open through proxies.
+func (s *session) keepAlive(p pinging) {
+	defer s.cancel()
+	t := time.NewTicker(p.interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, p.timeout)
+		err := s.ping(ctx)
+		cancel()
+		if err != nil {
+			return
+		}
+	}
 }
 
 // runClient keeps e connected and writes queued datagrams, until g is closed. It
@@ -73,7 +117,12 @@ func (e *lane) runClient(b *Bind, g *generation) {
 			b.opts.Logf("%s: %v; retrying in %v", e.label, err, backoff)
 			failed = true
 		}
-		e.discard(g.ctx, backoff)
+		select {
+		case <-g.ctx.Done():
+		case <-time.After(backoff):
+		}
+		e.clearControl()
+		e.data.clear()
 	}
 }
 
@@ -87,90 +136,46 @@ func (e *lane) runSession(b *Bind, g *generation, l link, pending *attempt) (h3D
 		h3Down = true
 		better = b.probeH3(g, e, cur, pending)
 	}
-	// This comes before takeOver, which sends what is queued.
+	// This comes before use, which sends what is queued.
 	if e.standby() {
 		// The server would answer here to what is left from before.
-		e.discardControl()
+		e.clearControl()
 		e.data.clear()
 	} else if e.first && b.opts.Connected != nil {
 		// A handshake from before would make the server ignore the new one, as
 		// WireGuard limits how fast they may follow each other.
-		e.discardControl()
-	}
-	w := e.writer(b.opts, cur)
-	defer w.stop()
-	if err := e.takeOver(cur, &w); err != nil {
-		return h3Down
+		e.clearControl()
 	}
 	if e.first {
-		b.setSession(g, e.entrance, cur)
 		defer b.setSession(g, e.entrance, nil)
 	}
 	for {
-		var err error
-		select {
-		case <-cur.ctx.Done():
-			return h3Down
-		case s := <-better:
-			if s.mode() != cur.mode() {
-				b.opts.Logf("%s: moved from %s to %s", e.label, cur.mode(), s.mode())
-			}
-			time.AfterFunc(retireDelay, cur.cancel)
-			cur, better, h3Down = s, b.findPath(g, e, s), false
-			e.best = s.addr
-			w.stop()
-			w = e.writer(b.opts, cur)
-			err = e.takeOver(cur, &w)
-			if e.first {
-				b.setSession(g, e.entrance, cur)
-			}
-		case d := <-e.control:
-			err = w.sendQueued(cur.ctx, d)
-		case <-e.data.ready:
-			err = w.sendQueued(cur.ctx)
-		}
-		if err != nil {
+		s := e.use(b, g, cur, better)
+		if s == nil {
 			return h3Down
 		}
+		if s.mode() != cur.mode() {
+			b.opts.Logf("%s: moved from %s to %s", e.label, cur.mode(), s.mode())
+		}
+		time.AfterFunc(retireDelay, cur.cancel)
+		cur, better, h3Down = s, b.findPath(g, e, s), false
+		e.best = s.addr
 	}
 }
 
-// takeOver makes the server use s for this lane. Without an ID, WireGuard's own
-// messages do that.
-func (e *lane) takeOver(s *session, w *writer) error {
-	if e.id == "" {
-		return nil
-	}
-	return w.sendQueued(s.ctx, copyDatagram(nil))
-}
-
-func (e *lane) discardControl() {
-	for {
-		select {
-		case d := <-e.control:
-			d.free()
-		default:
-			return
+// use sends over s until that fails or there is a better session, which it returns.
+func (e *lane) use(b *Bind, g *generation, s *session, better <-chan *session) *session {
+	w := e.writer(b.opts, s)
+	defer w.stop()
+	if e.id != "" { // tells the server to use s for this lane; otherwise WireGuard does
+		if w.sendQueued(copyDatagram(nil)) != nil {
+			return nil
 		}
 	}
-}
-
-// discard drops what is queued for the given time.
-func (e *lane) discard(ctx context.Context, wait time.Duration) {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			return
-		case d := <-e.control:
-			d.free()
-		case <-e.data.ready:
-			e.data.clear()
-		}
+	if e.first {
+		b.setSession(g, e.entrance, s)
 	}
+	return w.run(s.ctx, better)
 }
 
 type dialResult struct {
@@ -217,6 +222,29 @@ func (b *Bind) dial(ctx context.Context, e *lane, m mode) (link, error) {
 	}
 }
 
+func (b *Bind) requestHeader(e *lane) http.Header {
+	h := http.Header{}
+	if e.redundantID != "" {
+		h.Set(redundantHeader, e.redundantID)
+	}
+	if b.opts.Token != "" {
+		h.Set("Authorization", "Bearer "+b.opts.Token)
+	}
+	return h
+}
+
+func (b *Bind) clientTLS(u *url.URL, alpn ...string) *tls.Config {
+	cfg := b.opts.TLSConfig.Clone()
+	if cfg == nil {
+		cfg = &tls.Config{}
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = u.Hostname()
+	}
+	cfg.NextProtos = alpn
+	return cfg
+}
+
 // connect establishes a link. In auto mode it gives h3 a head start and takes the
 // first of h3 and h2 to succeed; if that is h2 while h3 is still being tried, the
 // h3 attempt is returned too.
@@ -232,50 +260,42 @@ func (b *Bind) connect(ctx context.Context, e *lane, h3Down bool) (link, *attemp
 	if h3Down {
 		delay = 0
 	}
-	timer := time.NewTimer(delay)
+	timer := time.NewTimer(delay) // until h2 starts
 	defer timer.Stop()
 
-	h3 := b.attempt(ctx, e, modeH3)
-	var h2 *attempt
-	var h3Result, h2Result <-chan dialResult = h3.result, nil
-	startH2 := func() {
-		if h2 == nil {
-			h2 = b.attempt(ctx, e, modeH2)
-			h2Result = h2.result
-		}
-	}
+	// Each attempt has one result, and h2 none before it starts.
+	h3, h2 := b.attempt(ctx, e, modeH3), &attempt{cancel: func() {}}
 	var h3Err, h2Err error
-	for {
+	for h3Err == nil || h2Err == nil {
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
 		case <-timer.C:
-			startH2()
-		case r := <-h3Result:
+			h2 = b.attempt(ctx, e, modeH2)
+		case r := <-h3.result:
 			h3.cancel()
 			if r.err == nil {
-				if h2 != nil {
-					h2.cancel()
-				}
+				h2.cancel()
 				return r.link, nil, nil
 			}
-			h3Err, h3Result = r.err, nil
-			startH2()
-		case r := <-h2Result:
+			h3Err = r.err
+			if timer.Stop() {
+				timer.Reset(0)
+			}
+		case r := <-h2.result:
 			h2.cancel()
-			if r.err == nil {
-				if h3Err != nil {
-					b.opts.Logf("%s: %v", e.name, h3Err)
-					return r.link, nil, nil
-				}
+			if r.err != nil {
+				h2Err = r.err
+				continue
+			}
+			if h3Err == nil {
 				return r.link, h3, nil
 			}
-			h2Err, h2Result = r.err, nil
-		}
-		if h3Err != nil && h2Err != nil {
-			return nil, nil, errors.Join(h3Err, h2Err)
+			b.opts.Logf("%s: %v", e.name, h3Err)
+			return r.link, nil, nil
 		}
 	}
+	return nil, nil, errors.Join(h3Err, h2Err)
 }
 
 // probeH3 tries h3 until it works or cur, the h2 session, has ended. pending is an
@@ -284,8 +304,7 @@ func (b *Bind) probeH3(g *generation, e *lane, cur *session, pending *attempt) <
 	out := make(chan *session)
 	ctx := cur.ctx
 	go func() {
-		a := pending
-		for {
+		for a := pending; ; a = nil {
 			if a == nil {
 				select {
 				case <-ctx.Done():
@@ -297,13 +316,10 @@ func (b *Bind) probeH3(g *generation, e *lane, cur *session, pending *attempt) <
 			var r dialResult
 			select {
 			case <-ctx.Done():
-				a.cancel()
-				return
 			case r = <-a.result:
-				a.cancel()
-				a = nil
 			}
-			if r.err != nil {
+			a.cancel()
+			if r.link == nil {
 				continue
 			}
 			s := e.start(g, r.link)

@@ -13,31 +13,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/K4NAgod/wsguard/httpbind/internal/xconnect"
 	"github.com/coder/websocket"
 	"golang.org/x/net/http2"
 )
-
-// pinging is how a client finds out that a connection is dead.
-type pinging struct{ interval, timeout time.Duration }
-
-var (
-	// slowPings are below the 60s and 100s idle limits common in proxies.
-	slowPings = pinging{25 * time.Second, writeTimeout}
-	// fastPings are for a client that has another entrance to turn to.
-	fastPings = pinging{time.Second, 3 * time.Second}
-)
-
-func (e *endpoint) pinging() pinging {
-	if len(e.entrances) > 1 {
-		return fastPings
-	}
-	return slowPings
-}
 
 func init() { xconnect.Restore() }
 
@@ -56,26 +38,13 @@ const (
 
 var errNoLanes = errors.New("the server does not support several connections")
 
-// dialOptions returns what to ask for on a new connection for e.
-func (b *Bind) dialOptions(e *lane, tr http.RoundTripper) *websocket.DialOptions {
-	o := &websocket.DialOptions{
-		HTTPClient:   &http.Client{Transport: tr},
-		HTTPHeader:   b.requestHeader(e),
-		Subprotocols: []string{batchProtocol},
-	}
-	if e.id != "" {
-		o.HTTPHeader.Set(laneHeader, e.id)
-		o.Subprotocols = []string{laneProtocol, batchProtocol}
-	}
-	return o
-}
-
 // wsLink carries datagrams in binary WebSocket messages.
 type wsLink struct {
-	ws     *websocket.Conn
-	conn   *corkedConn // below ws
-	m      mode
-	cancel context.CancelFunc // stops the pinger
+	ws      *websocket.Conn
+	conn    *corkedConn // below ws
+	m       mode
+	closing func()
+	overdue *time.Timer // closes a link that is stuck in send
 
 	fullFrame bool         // HTTP/1.1 server writer holds a whole batch and its frame header
 	batched   bool         // speaks batchProtocol or laneProtocol
@@ -83,38 +52,28 @@ type wsLink struct {
 	in        bytes.Buffer // used by recv only: rest of the last message
 }
 
-func newWSLink(ws *websocket.Conn, conn *corkedConn, m mode, p *pinging) *wsLink {
+func newWSLink(ws *websocket.Conn, conn *corkedConn, m mode) *wsLink {
+	l := &wsLink{ws: ws, conn: conn, m: m, batched: ws.Subprotocol() != ""}
+	l.closing = sync.OnceFunc(func() { ws.CloseNow() })
+	l.overdue = time.AfterFunc(writeTimeout, l.close)
+	l.overdue.Stop()
 	ws.SetReadLimit(maxDatagram)
-	ctx, cancel := context.WithCancel(context.Background())
-	l := &wsLink{ws: ws, conn: conn, m: m, cancel: cancel, batched: ws.Subprotocol() != ""}
 	if l.batched {
 		ws.SetReadLimit(maxBatch)
-	}
-	if p != nil {
-		go l.keepAlive(ctx, *p)
 	}
 	return l
 }
 
-// newClientLink fails if e needs a server that knows about lanes, and this one does not.
-func newClientLink(e *lane, ws *websocket.Conn, conn *corkedConn, m mode) (link, error) {
-	if !e.first && ws.Subprotocol() != laneProtocol {
-		ws.CloseNow()
-		return nil, errNoLanes
-	}
-	p := e.pinging()
-	return newWSLink(ws, conn, m, &p), nil
-}
+func (l *wsLink) mode() mode                     { return l.m }
+func (l *wsLink) close()                         { l.closing() }
+func (l *wsLink) ping(ctx context.Context) error { return l.ws.Ping(ctx) }
 
-func (l *wsLink) mode() mode { return l.m }
+// send and recv give the websocket package no context, which would cost it a timer
+// for every frame. To close the link interrupts it too.
 
-func (l *wsLink) close() {
-	l.cancel()
-	l.ws.CloseNow()
-}
-
-func (l *wsLink) send(ctx context.Context, batch []datagram) error {
-	defer time.AfterFunc(writeTimeout, l.close).Stop()
+func (l *wsLink) send(batch []datagram) error {
+	l.overdue.Reset(writeTimeout)
+	defer l.overdue.Stop()
 	if len(batch) > 1 && !l.fullFrame {
 		l.conn.cork()
 	}
@@ -124,25 +83,20 @@ func (l *wsLink) send(ctx context.Context, batch []datagram) error {
 			l.out = binary.BigEndian.AppendUint16(l.out, uint16(d.n))
 			l.out = append(l.out, d.bytes()...)
 		}
-		if len(batch) > 0 {
-			if err := l.ws.Write(ctx, websocket.MessageBinary, l.out); err != nil {
+		if err := l.ws.Write(context.Background(), websocket.MessageBinary, l.out); err != nil {
+			return err
+		}
+	} else {
+		for _, d := range batch {
+			if err := l.ws.Write(context.Background(), websocket.MessageBinary, d.bytes()); err != nil {
 				return err
 			}
-		}
-		if l.fullFrame {
-			return nil
-		}
-		return l.conn.uncork()
-	}
-	for _, d := range batch {
-		if err := l.ws.Write(ctx, websocket.MessageBinary, d.bytes()); err != nil {
-			return err
 		}
 	}
 	return l.conn.uncork()
 }
 
-func (l *wsLink) recv(ctx context.Context) (datagram, error) {
+func (l *wsLink) recv() (datagram, error) {
 	for {
 		for l.in.Len() > 0 {
 			n := l.in.Len()
@@ -157,7 +111,7 @@ func (l *wsLink) recv(ctx context.Context) (datagram, error) {
 			}
 			return copyDatagram(l.in.Next(n)), nil
 		}
-		typ, r, err := l.ws.Reader(ctx)
+		typ, r, err := l.ws.Reader(context.Background())
 		if err != nil {
 			return datagram{}, err
 		}
@@ -173,26 +127,34 @@ func (l *wsLink) recv(ctx context.Context) (datagram, error) {
 
 var errMalformedBatch = errors.New("httpbind: malformed batch")
 
-func (l *wsLink) ping(ctx context.Context) error { return l.ws.Ping(ctx) }
-
-// keepAlive detects dead paths and keeps idle connections open through proxies.
-func (l *wsLink) keepAlive(ctx context.Context, p pinging) {
-	t := time.NewTicker(p.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			pctx, cancel := context.WithTimeout(ctx, p.timeout)
-			err := l.ping(pctx)
-			cancel()
-			if err != nil {
-				l.close()
-				return
-			}
-		}
+// dialWS opens a WebSocket over tr. It fails if e needs a server that knows about
+// lanes, and this one does not.
+func (b *Bind) dialWS(ctx context.Context, e *lane, tr http.RoundTripper, m mode) (link, error) {
+	o := &websocket.DialOptions{HTTPHeader: b.requestHeader(e), Subprotocols: []string{batchProtocol}}
+	if e.id != "" {
+		o.HTTPHeader.Set(laneHeader, e.id)
+		o.Subprotocols = []string{laneProtocol, batchProtocol}
 	}
+	c := &corkedConn{}
+	o.HTTPClient = &http.Client{Transport: corkedTransport{tr, c}}
+	ws, _, err := websocket.Dial(ctx, e.url.String(), o)
+	if err != nil {
+		return nil, err
+	}
+	if !e.first && ws.Subprotocol() != laneProtocol {
+		ws.CloseNow()
+		return nil, errNoLanes
+	}
+	return newWSLink(ws, c, m), nil
+}
+
+// acceptWS accepts a WebSocket. w puts c below it.
+func acceptWS(w http.ResponseWriter, r *http.Request, c *corkedConn, m mode) (*wsLink, error) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{laneProtocol, batchProtocol}})
+	if err != nil {
+		return nil, err
+	}
+	return newWSLink(ws, c, m), nil
 }
 
 // dialWebSocket tries HTTP/2 and then HTTP/1.1. An HTTP/2 proxy that lacks RFC
@@ -217,31 +179,23 @@ var errNoH2WebSocket = errors.New("no WebSocket over HTTP/2")
 // ---- HTTP/1.1 (RFC 6455) ----
 
 func (b *Bind) dialH1(ctx context.Context, e *lane) (link, error) {
-	u := e.url
-	tr := &http.Transport{
+	return b.dialWS(ctx, e, &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if e.host != u.Hostname() { // otherwise addr has it, as DNS needs it
+			if e.host != e.url.Hostname() { // otherwise addr has it, as DNS needs it
 				addr = e.hostPort()
 			}
 			return b.opts.DialTCP(ctx, network, addr)
 		},
-		TLSClientConfig: b.clientTLS(u, "http/1.1"),
-	}
-	c := &corkedConn{}
-	ws, _, err := websocket.Dial(ctx, "wss://"+u.Host+u.RequestURI(), b.dialOptions(e, corkedTransport{tr, c}))
-	if err != nil {
-		return nil, err
-	}
-	return newClientLink(e, ws, c, modeH1)
+		TLSClientConfig: b.clientTLS(e.url, "http/1.1"),
+	}, modeH1)
 }
 
 func (b *Bind) acceptH1(w http.ResponseWriter, r *http.Request) (link, error) {
 	h := &corkedHijacker{ResponseWriter: w, efficient: b.opts.efficient()}
-	ws, err := websocket.Accept(h, r, &websocket.AcceptOptions{Subprotocols: []string{laneProtocol, batchProtocol}})
+	l, err := acceptWS(h, r, &h.conn, modeH1)
 	if err != nil {
 		return nil, err
 	}
-	l := newWSLink(ws, &h.conn, modeH1, nil)
 	l.fullFrame = h.efficient && l.batched
 	return l, nil
 }
@@ -295,14 +249,7 @@ func (h *corkedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // extended CONNECT stream, and leave the framing to the package.
 
 func (b *Bind) dialH2(ctx context.Context, e *lane) (link, error) {
-	hu := *e.url
-	hu.Scheme = "https"
-	c := &corkedConn{}
-	ws, _, err := websocket.Dial(ctx, hu.String(), b.dialOptions(e, corkedTransport{h2Upgrader{b, e}, c}))
-	if err != nil {
-		return nil, err
-	}
-	return newClientLink(e, ws, c, modeH2)
+	return b.dialWS(ctx, e, h2Upgrader{b, e}, modeH2)
 }
 
 // h2Upgrader answers an HTTP/1.1 WebSocket upgrade request by opening an extended
@@ -357,11 +304,7 @@ func acceptH2(w http.ResponseWriter, r *http.Request) (link, error) {
 	}
 	r.ProtoMajor, r.ProtoMinor = 1, 1
 	h := &h2Hijacker{ResponseWriter: w, body: r.Body}
-	ws, err := websocket.Accept(h, r, &websocket.AcceptOptions{Subprotocols: []string{laneProtocol, batchProtocol}})
-	if err != nil {
-		return nil, err
-	}
-	return newWSLink(ws, &h.conn, modeH2, nil), nil
+	return acceptWS(h, r, &h.conn, modeH2)
 }
 
 // h2Hijacker makes an extended CONNECT stream look like a hijackable HTTP/1.1
@@ -416,45 +359,4 @@ func (s *h2ServerStream) Close() error {
 func acceptKey(key string) string {
 	h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	return base64.StdEncoding.EncodeToString(h[:])
-}
-
-// ---- shared by h2 and h3 ----
-
-func (b *Bind) clientTLS(u *url.URL, alpn ...string) *tls.Config {
-	cfg := b.opts.TLSConfig.Clone()
-	if cfg == nil {
-		cfg = &tls.Config{}
-	}
-	if cfg.ServerName == "" {
-		cfg.ServerName = u.Hostname()
-	}
-	cfg.NextProtos = alpn
-	return cfg
-}
-
-// hostPort returns what a client connects to.
-func (e *entrance) hostPort() string {
-	port := e.url.Port()
-	if port == "" {
-		port = "443"
-	}
-	return net.JoinHostPort(e.host, port)
-}
-
-// acceptor returns the function that accepts r's kind of tunnel, or nil.
-func (b *Bind) acceptor(r *http.Request) func(http.ResponseWriter, *http.Request) (link, error) {
-	connect := r.Method == http.MethodConnect
-	switch {
-	case r.ProtoMajor == 3 || isWebTransport(r):
-		if connect && isWebTransport(r) {
-			return acceptH3
-		}
-	case r.ProtoMajor == 2:
-		if connect && r.Header.Get(":protocol") == "websocket" {
-			return acceptH2
-		}
-	case strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
-		return b.acceptH1
-	}
-	return nil
 }
