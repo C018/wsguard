@@ -159,7 +159,9 @@ func startStop(t *testing.T, text string) (*wgtest.Net, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan struct{}), make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, httpbind.Options{}, dev, device.NewLogger(device.LogLevelError, ""), func() error { close(ready); return nil })
+		// As with UDP, WireGuard has nothing to complain about, whoever is connected.
+		logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: t.Errorf}
+		done <- run(ctx, cfg, httpbind.Options{}, dev, logger, func() error { close(ready); return nil })
 	}()
 	select {
 	case <-ready:

@@ -15,6 +15,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
+	"golang.zx2c4.com/wireguard/conn"
 )
 
 // ServeHTTP accepts a client's WebTransport session or WebSocket, over any HTTP
@@ -48,10 +49,8 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
-	ep := &endpoint{addr: addr}
-	ep.active = &entrance{endpoint: ep}
 	ln := &lane{
-		entrance:   ep.active,
+		entrance:   newClient(addr).active,
 		id:         r.Header.Get(laneHeader),
 		sendQueues: b.newQueues(),
 		cancel:     cancel,
@@ -70,6 +69,19 @@ func (b *Bind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	sender.Wait() // w must not be used after the handler has returned
 	b.opts.Logf("%s: disconnected", logAddr(r))
+}
+
+// newClient returns the endpoint of a client, without a connection.
+func newClient(addr netip.AddrPort) *endpoint {
+	e := &endpoint{addr: addr}
+	e.active = &entrance{endpoint: e}
+	return e
+}
+
+// Offline returns an endpoint for a client that has not connected yet. WireGuard can
+// send to it as to one that has left: the data is lost, without an error.
+func Offline() conn.Endpoint {
+	return newClient(netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 }
 
 // acceptor returns the function that accepts r's kind of tunnel, or nil.

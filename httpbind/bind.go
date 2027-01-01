@@ -330,7 +330,8 @@ func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	return e, nil
 }
 
-// Send implements conn.Bind. It copies and queues, dropping when the queue is full.
+// Send implements conn.Bind. It copies and queues, dropping when the queue is full. As
+// with UDP, what is for a client that went away is lost without an error.
 func (b *Bind) Send(bufs [][]byte, cep conn.Endpoint) error {
 	ep, ok := cep.(*endpoint)
 	if !ok {
@@ -348,7 +349,7 @@ func (b *Bind) Send(bufs [][]byte, cep conn.Endpoint) error {
 		lanes, others = others[0], others[1:]
 	}
 	if len(lanes) == 0 {
-		return net.ErrClosed // the client went away; it has to reconnect to us
+		return nil // it has to reconnect to us
 	}
 	now := time.Now()
 	for _, p := range bufs {

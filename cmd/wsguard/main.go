@@ -223,8 +223,15 @@ func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun
 		return err
 	}
 
-	if (cfg.Listen != "" || cfg.ProxyListen != "") && cfg.Token == "" {
-		log.Print("warning: no Token set; anyone can hold connections open to this server")
+	if cfg.Listen != "" || cfg.ProxyListen != "" {
+		if cfg.Token == "" {
+			log.Print("warning: no Token set; anyone can hold connections open to this server")
+		}
+		for _, p := range cfg.Peers {
+			if peer := lookup(wg, p); peer != nil && p.Endpoint == "" {
+				peer.SetEndpointFromPacket(httpbind.Offline())
+			}
+		}
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != cfg.Path {
@@ -321,17 +328,22 @@ func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun
 // otherwise skip a handshake within 5 seconds of the last one.
 func greet(wg *device.Device, cfg *config.Config, endpoint string, renew bool) {
 	for _, p := range cfg.Peers {
-		var pk device.NoisePublicKey
-		if p.Endpoint != endpoint || pk.FromHex(p.PublicKey) != nil {
-			continue
-		}
-		if peer := wg.LookupPeer(pk); peer != nil {
+		if peer := lookup(wg, p); peer != nil && p.Endpoint == endpoint {
 			if renew {
 				peer.ExpireCurrentKeypairs()
 			}
 			peer.SendKeepalive()
 		}
 	}
+}
+
+// lookup returns WireGuard's state of p, or nil if there is none.
+func lookup(wg *device.Device, p config.Peer) *device.Peer {
+	var pk device.NoisePublicKey
+	if pk.FromHex(p.PublicKey) != nil {
+		return nil
+	}
+	return wg.LookupPeer(pk)
 }
 
 // resolveEndpoints returns the addresses of all peers' servers.

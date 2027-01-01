@@ -11,7 +11,8 @@ import (
 )
 
 // A client that leaves while the server is sending must not crash the server: once
-// the HTTP handler has returned, any use of its ResponseWriter panics.
+// the HTTP handler has returned, any use of its ResponseWriter panics. What is sent to
+// it afterwards is dropped without an error, which WireGuard would log for every batch.
 func TestDisconnectWhileSending(t *testing.T) {
 	srvTLS, cliTLS, err := selfcert.ForTest("127.0.0.1")
 	if err != nil {
@@ -52,7 +53,11 @@ func TestDisconnectWhileSending(t *testing.T) {
 				}()
 				full := message(MTU+32, 2)
 				deadline := time.Now().Add(10 * time.Second)
-				for server.Send([][]byte{full, full, full, full}, eps[0]) == nil {
+				for left := false; !left; {
+					left = len(eps[0].(*endpoint).current()) == 0
+					if err := server.Send([][]byte{full, full, full, full}, eps[0]); err != nil {
+						t.Fatal(err)
+					}
 					if time.Now().After(deadline) {
 						t.Fatal("the server did not notice that the client left")
 					}
