@@ -237,6 +237,33 @@ func reach(t *testing.T, from, to *wgtest.Net, addr string) {
 	}
 }
 
+// A self-signed certificate for another name needs SkipCertCheck, which also overrides
+// a hash that does not match.
+func TestSkipCertCheck(t *testing.T) {
+	cert, key, _, addr := newServer(t)
+	keyA, pubA := newKeyPair()
+	keyB, pubB := newKeyPair()
+	server := start(t, fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.1/24\nListen = %s\nToken = tok\nCert = %s\nKey = %s\n"+
+		"[Peer]\nPublicKey = %s\nAllowedIPs = 10.9.0.2/32\n", keyA, addr, cert, key, pubB))
+	client := func(scheme, option string) (*wgtest.Net, func()) {
+		_, port, _ := net.SplitHostPort(addr)
+		return startStop(t, fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/24\nToken = tok\n%s\n"+
+			"[Peer]\nPublicKey = %s\nAllowedIPs = 10.9.0.0/24\nEndpoint = 127.0.0.1@%s://cdn.example.com:%s\n", keyB, option, pubA, scheme, port))
+	}
+	for _, scheme := range []string{"wss", "h2", "h3"} {
+		c, stop := client(scheme, "SkipCertCheck = no")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		if _, err := c.DialTCP(ctx, netip.MustParseAddrPort("10.9.0.1:7")); ctx.Err() == nil {
+			t.Errorf("%s: connected without SkipCertCheck, or %v", scheme, err)
+		}
+		cancel()
+		stop()
+		c, stop = client(scheme, "SkipCertCheck = yes\nCertSHA256 = "+strings.Repeat("00", 32))
+		reach(t, c, server, "10.9.0.1")
+		stop()
+	}
+}
+
 func TestSelectRoutes(t *testing.T) {
 	p := netip.MustParsePrefix
 	cfg := &config.Config{

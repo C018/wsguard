@@ -152,6 +152,7 @@ wsguard adds these keys, all in `[Interface]`:
 |---|---|
 | `Token = …` | Same as on the server |
 | `CertSHA256 = …` | For a server with a self-signed certificate; printed by `wsguard gencert`. Can be combined with a CDN, see [Several entrances](#several-entrances) |
+| `SkipCertCheck = yes` | Accept any certificate, even if it is self-signed, expired or for another name; meant for testing a CDN. Off by default. `CertSHA256` has no effect with it. WireGuard still encrypts what is in the tunnel, but someone in between can read the Token, so remove this after the test |
 | `Redundant` `Connections` `TryPaths` `MPTCP` | See [Tuning the connection](#tuning-the-connection) |
 | `DirectUDPPorts = 53, 27000-27100` | See [Full tunnel](#full-tunnel) |
 

@@ -185,7 +185,7 @@ func TestEditClient(t *testing.T) {
 		t.Fatal(err, out)
 	}
 	conf := filepath.Join(dir, "client.conf")
-	must(t, conf, "2", "15", "10.9.0.0/24", "2", "13", "http://x", "h3://vpn.example.com/p", "2", "3", "tok", "2", "16", "-", "2", "6", "9", "8", "2", "7", "8", "9", "2", "8", "1", "yes", "2", "9", "yes", "2", "10", "0", "53, 5000-5010", "2", "11", "smooth", "2", "12", "80", "3")
+	must(t, conf, "2", "16", "10.9.0.0/24", "2", "14", "http://x", "h3://vpn.example.com/p", "2", "3", "tok", "2", "17", "-", "2", "5", "on", "yes", "2", "7", "9", "8", "2", "8", "8", "9", "2", "9", "1", "yes", "2", "10", "yes", "2", "11", "0", "53, 5000-5010", "2", "12", "smooth", "2", "13", "80", "3")
 	c, err := parse(newConfFile(read(t, dir, "client.conf")))
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestEditClient(t *testing.T) {
 	if c.PerformanceProfile != "smooth" || c.BulkMbps != 80 {
 		t.Error("missing WebSocket options")
 	}
-	if p := c.Peers[0]; c.Token != "tok" || p.Endpoint != "h3://vpn.example.com/p" || p.AllowedIPs[0].String() != "10.9.0.0/24" || p.Keepalive != 0 || c.Connections != 8 || c.TryPaths != 9 || !c.Redundant || !c.MPTCP || len(c.DirectUDPPorts) != 2 {
+	if p := c.Peers[0]; c.Token != "tok" || p.Endpoint != "h3://vpn.example.com/p" || p.AllowedIPs[0].String() != "10.9.0.0/24" || p.Keepalive != 0 || c.Connections != 8 || c.TryPaths != 9 || !c.Redundant || !c.MPTCP || !c.SkipCertCheck || len(c.DirectUDPPorts) != 2 {
 		t.Errorf("%+v", c)
 	}
 	// An early end of the input changes nothing.

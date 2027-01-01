@@ -152,6 +152,7 @@ wsguard up conf/server.conf
 |---|---|
 | `Token = …` | 与服务端相同 |
 | `CertSHA256 = …` | 服务端用自签名证书时填写，由 `wsguard gencert` 给出。可以和 CDN 混用，见[多个入口](#多个入口) |
+| `SkipCertCheck = yes` | 接受任何证书，包括自签名、过期和域名不符的，用于测试 CDN。默认不启用，启用后 `CertSHA256` 不起作用。隧道内容仍由 WireGuard 加密，但中间人可以看到 Token，所以测试完应当去掉 |
 | `Redundant` `Connections` `TryPaths` `MPTCP` | 见[连接优化](#连接优化) |
 | `DirectUDPPorts = 53, 27000-27100` | 见[全局代理](#全局代理) |
 

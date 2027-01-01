@@ -23,6 +23,7 @@ Connections = 2
 TryPaths = 9
 Redundant = yes
 MPTCP = yes
+SkipCertCheck = yes
 
 [Peer]
 PublicKey = ` + k + `
@@ -41,7 +42,7 @@ PersistentKeepalive = 25
 	if got := c.UAPI(); got != want {
 		t.Errorf("UAPI:\n%s\nwant:\n%s", got, want)
 	}
-	if c.Listen != ":443" || c.Path != "/tunnel" || len(c.Addresses) != 2 || len(c.DNS) != 2 || len(c.DirectUDPPorts) != 2 || c.DirectUDPPorts[1].String() != "5000-5010" || !c.NAT || c.Connections != 2 || c.TryPaths != 9 || !c.Redundant || !c.MPTCP || c.Addresses[1].Bits() != 128 {
+	if c.Listen != ":443" || c.Path != "/tunnel" || len(c.Addresses) != 2 || len(c.DNS) != 2 || len(c.DirectUDPPorts) != 2 || c.DirectUDPPorts[1].String() != "5000-5010" || !c.NAT || c.Connections != 2 || c.TryPaths != 9 || !c.Redundant || !c.MPTCP || !c.SkipCertCheck || c.Addresses[1].Bits() != 128 {
 		t.Errorf("parsed %+v", c)
 	}
 }
@@ -58,6 +59,7 @@ func TestParseErrors(t *testing.T) {
 		base + "TryPaths=33":             "from 9 to 32",
 		base + "Redundant=1":             `"yes" or "no"`,
 		base + "MPTCP=on":                `"yes" or "no"`,
+		base + "SkipCertCheck=true":      `"yes" or "no"`,
 		base + "PerformanceProfile=fast": "efficient",
 		base + "PerformanceProfile=":     "standard",
 		base + "BulkMbps=-1":             "Mbit/s",

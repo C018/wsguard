@@ -29,6 +29,8 @@ type Config struct {
 	BulkMbps           int
 	// Client: the hash of a certificate that the server may have, see selfcert.
 	CertSHA256 string
+	// Client: whether to accept any certificate, for tests. CertSHA256 has no effect then.
+	SkipCertCheck bool
 	// Client: how many WebSocket connections to use at once. 0 means 1.
 	Connections int
 	// Client: how many more connections to try every 2 minutes, to find a faster path
@@ -163,6 +165,8 @@ func (c *Config) set(k, v string) (err error) {
 		}
 	case "certsha256":
 		c.CertSHA256 = v
+	case "skipcertcheck":
+		c.SkipCertCheck, err = yes(v)
 	case "connections":
 		c.Connections, err = strconv.Atoi(v)
 		if err == nil && (c.Connections < 1 || c.Connections > 8) {

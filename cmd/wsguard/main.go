@@ -204,7 +204,10 @@ func run(ctx context.Context, cfg *config.Config, opts httpbind.Options, dev tun
 	opts.Token, opts.Logf = cfg.Token, log.Printf
 	opts.PerformanceProfile, opts.BulkMbps = cfg.PerformanceProfile, cfg.BulkMbps
 	opts.Connections, opts.TryPaths, opts.Redundant = cfg.Connections, cfg.TryPaths, cfg.Redundant
-	if cfg.CertSHA256 != "" {
+	if cfg.SkipCertCheck {
+		log.Print("warning: SkipCertCheck is on; whoever intercepts the connection can read the Token")
+		opts.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+	} else if cfg.CertSHA256 != "" {
 		var err error
 		if opts.TLSConfig, err = selfcert.PinnedConfig(cfg.CertSHA256); err != nil {
 			dev.Close()
